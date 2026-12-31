@@ -1,0 +1,90 @@
+server:
+  port: ${SERVER_PORT:9080}
+  shutdown: graceful
+  servlet:
+    context-path: /api/v1/serve-hub
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: serve-hub
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    # No usable default for credentials: empty values make the database connection fail at startup.
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/serve_hub}
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Schema is owned by Flyway. Hibernate only validates; never creates or alters.
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    validate-on-migrate: true
+    clean-disabled: true
+
+serve:
+  hub:
+    security:
+      jwt:
+        # Keycloak realm issuer, for example https://keycloak.example.org/realms/serve
+        issuer-uri: ${KEYCLOAK_ISSUER_URI:}
+        # Optional. Defaults to <issuer-uri>/protocol/openid-connect/certs
+        jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:}
+        # Required value of the "aud" claim.
+        audience: ${KEYCLOAK_AUDIENCE:}
+        jwks-connect-timeout: ${KEYCLOAK_JWKS_CONNECT_TIMEOUT:5s}
+        jwks-read-timeout: ${KEYCLOAK_JWKS_READ_TIMEOUT:5s}
+    registry:
+      # Serve RC base URL, ending at the API version, as used by other SERVE services.
+      base-url: ${REGISTRY_BASE_URL:http://localhost:8081/api/v1/}
+      connect-timeout: ${REGISTRY_CONNECT_TIMEOUT:5s}
+      read-timeout: ${REGISTRY_READ_TIMEOUT:30s}
+      # Total attempts for idempotent reads (GET and search). Writes are never retried.
+      read-attempts: ${REGISTRY_READ_ATTEMPTS:2}
+      auth:
+        # Required, no default. UNAUTHENTICATED (an explicit choice, for a Registry that is only
+        # reachable on a trusted network) or BEARER. A missing or unknown value fails startup.
+        mode: ${REGISTRY_AUTH_MODE:}
+        # Required when mode is BEARER; must be empty when mode is UNAUTHENTICATED.
+        token: ${REGISTRY_AUTH_TOKEN:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Only health is exposed. Everything else under /actuator is denied by the security chain.
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      show-components: never
+      group:
+        # Liveness and readiness depend only on this service and its own database.
+        # Keycloak, Serve RC and other SERVE services are deliberately excluded.
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
+
+springdoc:
+  # Off by default. Set SPRINGDOC_ENABLED=true for local development only.
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:false}
+
+logging:
+  pattern:
+    correlation: "[%X{correlationId:-}] "
+  level:
+    root: ${LOG_LEVEL_ROOT:INFO}
+    org.sunbird.serve.hub: ${LOG_LEVEL_APP:INFO}
