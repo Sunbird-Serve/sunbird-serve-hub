@@ -42,6 +42,7 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
 	testImplementation 'org.testcontainers:junit-jupiter'
 	testImplementation 'org.testcontainers:postgresql'
+	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
 	// Test-only transitive of Testcontainers; pinned for security fixes.

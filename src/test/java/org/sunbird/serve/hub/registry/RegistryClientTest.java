@@ -235,14 +235,18 @@ class RegistryClientTest {
     }
 
     @Test
-    void updateIsNeverRetriedAfterTimeout() {
+    void updateIsNeverRetriedAfterTimeout() throws Exception {
         rc.respondWith(Response.delayed(200, "{}", 2000));
         RegistryClient fast = client(rc.url() + "/api/v1/", Duration.ofMillis(300), 3,
                 new RegistryProperties.Auth(RegistryProperties.AuthMode.UNAUTHENTICATED, null));
         assertThatThrownBy(() -> fast.update("Users", "1-a", Map.of("a", "b")))
                 .isInstanceOfSatisfying(RegistryException.class,
                         e -> assertThat(e.getType()).isEqualTo(RegistryException.Type.TIMEOUT));
-        assertThat(rc.requests()).hasSize(1);
+        // The fake server may record the request slightly after the client gave up on a loaded machine.
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(rc.requests()).hasSize(1));
+        Thread.sleep(600);
+        assertThat(rc.requests()).as("no retry after the timeout").hasSize(1);
     }
 
     // ---- input and configuration safety -----------------------------------------------------

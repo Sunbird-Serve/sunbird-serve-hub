@@ -54,6 +54,12 @@ serve:
         mode: ${REGISTRY_AUTH_MODE:}
         # Required when mode is BEARER; must be empty when mode is UNAUTHENTICATED.
         token: ${REGISTRY_AUTH_TOKEN:}
+    # Business modules. Each owns a PostgreSQL schema and a Flyway location (db/<module>/migration).
+    # Do not change a schema name after an environment has started once.
+    organisation:
+      schema: organisation
+    verification:
+      schema: verification
 
 management:
   endpoints:

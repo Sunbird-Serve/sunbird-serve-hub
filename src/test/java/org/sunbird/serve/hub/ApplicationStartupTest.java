@@ -45,6 +45,16 @@ class ApplicationStartupTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void eachModuleOwnsItsSchemaAndMigrationHistoryOnAFreshDatabase() {
+        for (String schema : List.of("organisation", "verification")) {
+            assertThat(jdbc.queryForList("SELECT version || ':' || success FROM " + schema + ".flyway_schema_history WHERE version IS NOT NULL",
+                    String.class)).as("history of %s", schema).containsExactly("1:true");
+            assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
+                    String.class, schema)).containsExactly("flyway_schema_history");
+        }
+    }
+
+    @Test
     void connectsToPostgreSql() {
         assertThat(jdbc.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SHOW server_version", String.class)).startsWith("16");
