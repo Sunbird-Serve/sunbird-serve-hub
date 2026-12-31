@@ -113,9 +113,25 @@ One PostgreSQL database, one schema per module, one Flyway history per schema:
 - A module never reads or writes another module's schema. The Hub baseline in `public` stays as released and holds no business tables.
 - The module migration folders are deliberately **not** under `db/migration`, because Flyway scans that location recursively.
 - Existing foundation installations upgrade by starting the new version: the `public` history is untouched, and the two schemas are created and baselined. Nothing is dropped, `clean` is disabled, and a pre-existing non-empty schema without a history table makes startup fail instead of being modified. This is covered by `UpgradeFromFoundationTest`.
-- The database user needs `CREATE` privilege on the database the first time. Alternatively an administrator can create the two empty schemas in advance.
-- Do not rename a schema after an environment has started once; existing data would stay behind in the old schema.
 - Future JPA entities map to their module schema (`@Table(schema = "organisation")`). Hibernate stays on `validate`.
+
+#### Database deployment prerequisites
+
+Before the first start of this version in any environment (new or upgraded from the foundation release):
+
+1. **Privilege to create the module schemas.** The application's database user (`DB_USERNAME`) needs `CREATE` on the database, for example `GRANT CREATE ON DATABASE serve_hub TO <app_user>;`. If the deployment policy does not allow that, an administrator creates the two schemas, owned by the application user, before the first start:
+   ```sql
+   CREATE SCHEMA IF NOT EXISTS organisation AUTHORIZATION <app_user>;
+   CREATE SCHEMA IF NOT EXISTS verification AUTHORIZATION <app_user>;
+   ```
+   Pre-created schemas must be empty. Flyway adopts an empty schema; a non-empty one without a Flyway history makes startup fail and is not modified.
+2. **The application user must own, or have `CREATE` and `USAGE` on, each module schema** so that later migrations can create tables in it.
+3. **Distinct schema names.** `serve.hub.organisation.schema` and `serve.hub.verification.schema` must differ from each other and must not be `public`, `information_schema` or start with `pg_`. Names are lower-case letters, digits and underscores, starting with a letter. A violation fails startup before any database connection or migration.
+4. **Back up the database before upgrading**, as for any release with migrations. The upgrade itself only adds schemas and never alters or drops existing objects.
+
+#### Schema names are immutable after first start
+
+Once an environment has started with a given `serve.hub.<module>.schema`, that value must not change. Changing it does not move or rename anything: the application would create a new, empty schema and continue there, leaving all existing module data and its migration history behind in the old schema. Renaming a schema, if ever needed, is a manual, planned database migration (stop the Hub, `ALTER SCHEMA ... RENAME TO ...`, update the setting, start), not a configuration change. The defaults (`organisation`, `verification`) are recommended for every environment.
 
 ### Configuration namespaces
 

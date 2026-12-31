@@ -40,13 +40,19 @@ public class ModuleMigrations implements InitializingBean {
     public ModuleMigrations(DataSource dataSource, List<ModuleSchema> modules) {
         this.dataSource = dataSource;
         this.modules = List.copyOf(modules);
+        // Fails startup before any migration runs, so a misconfiguration never mixes two modules' tables.
         Set<String> schemas = new HashSet<>();
         Set<String> names = new HashSet<>();
         Set<String> locations = new HashSet<>();
         for (ModuleSchema m : this.modules) {
-            if (!schemas.add(m.schema()) || !names.add(m.module()) || !locations.add(m.location())) {
+            if (!schemas.add(m.schema())) {
+                throw new IllegalStateException("PostgreSQL schema '" + m.schema()
+                        + "' is configured for more than one module (including " + m.module()
+                        + "). Each module must own a separate schema: check serve.hub.<module>.schema");
+            }
+            if (!names.add(m.module()) || !locations.add(m.location())) {
                 throw new IllegalStateException(
-                        "Modules must not share a schema, name or migration location (module " + m.module() + ")");
+                        "Modules must not share a name or migration location (module " + m.module() + ")");
             }
         }
     }
