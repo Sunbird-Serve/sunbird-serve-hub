@@ -1,10 +1,12 @@
 # Serve Hub
 
-Foundational identity, Agency management, membership, verification and interoperability services for SERVE.
+Organisation Management and reusable Verification for SERVE, in one modular backend service.
 
-Serve Hub is an independent, independently deployable backend microservice. It provides the common identity and Agency capabilities that the other SERVE services build on, so that an individual can register and participate in SERVE, and an organisation can be onboarded as an Agency, without any particular application service being deployed.
+Serve Hub is a modular monolith: a single Spring Boot application, deployment and PostgreSQL database that contains clearly separated, independently reusable business modules. It provides the common organisation capabilities (Agencies, applications, memberships and organisational roles) and the generic verification capability that the other SERVE services build on. It is not a mandatory gateway for requests that belong to other services.
 
-> **Status: foundation only.** The service skeleton, database migrations, Keycloak token validation, Serve RC client, build, container and CI are in place (see [Development](#development)). The capabilities described below are not implemented yet, and nothing here is deployed.
+Identity (registration, account provisioning, the User record and the Keycloak-to-User mapping) is **not** hosted in Serve Hub. It is a pluggable capability, initially hosted in Serve Volunteering, that consumes Hub's Verification through a capability interface. See [ADR #104](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/104).
+
+> **Status: foundation and module structure only.** The service skeleton, module boundaries with enforcing tests, per-module database schemas, Keycloak token validation, Serve RC client, build, container and CI are in place (see [Development](#development)). The module capabilities described below are not implemented yet, and nothing here is deployed.
 
 ## Service boundaries
 
@@ -12,48 +14,142 @@ These boundaries are approved in the architecture decisions linked below.
 
 | Service | Responsibility |
 |---|---|
-| **Serve Hub** (this repository) | Common identity provisioning, User and User Profile APIs, Agency management and lifecycle, Agency applications, memberships, operational role assignments, verification, external Agency integration and future volunteering network interoperability. |
+| **Serve Hub** (this repository) | A modular monolith with two business modules: **Organisation Management** (Agencies, Agency applications, review and activation, lifecycle, memberships, organisational roles) and **Verification** (generic contact, identity, Agency and credential verification). Shared technical infrastructure: Keycloak token validation, Serve RC client, PostgreSQL. |
+| **Identity** (pluggable capability) | Registration, account provisioning, the User record and the Keycloak-to-User mapping, for every persona. Initially hosted in Serve Volunteering as a reusable module, with one authoritative host per deployment. Not hosted in Serve Hub. Consumes Hub Verification through a capability interface. |
 | **Keycloak** | Authentication: credentials, tokens and sessions, including email and mobile OTP sign-in. Serve Hub does not introduce a separate authentication system. |
-| **Serve RC** | Canonical registries and trusted records: User, User Profile, Agency and approved Agency memberships, and credential-related records. |
+| **Serve RC** | Canonical registries and trusted records: User (Users schema), Agency and approved Agency memberships, UserProfile, and credential-related records. |
 | **Serve Need** | Need lifecycle, Need Types, deliverable definition, discovery, Agency Scope visibility policy, and Coordinator-to-Entity assignment. |
 | **Serve Fulfil** | Nomination, assignment, monitoring, sessions, evidence and completion. |
-| **Serve Volunteering** | Volunteer-specific onboarding and assessment, consent management, claims, attestation, credential eligibility and the credential issuance lifecycle. |
+| **Serve Volunteering** | Volunteer onboarding, eligibility and assessment, UserProfile and the volunteer lifecycle, consent, claims, attestation, credential eligibility and issuance. Initial host of the Identity module, which is logically separate from these. |
 | **Serve UI** | The common frontend for all SERVE personas. There is no separate Serve Hub frontend. |
 
-Serve Hub is not a mandatory proxy for operations that belong to other services. Serve Need and Serve Volunteering must remain independently adoptable with the foundational capabilities provided by Serve Hub, Keycloak and Serve RC. Every backend microservice, including Serve Hub, enforces its own role, Agency and resource-level authorisation and does not rely on frontend navigation or a client-supplied Agency context.
+Serve Hub is not a mandatory proxy or gateway for operations that belong to other services. Serve Need and Serve Volunteering consume the common Organisation capabilities through defined contracts. Every backend service, including Serve Hub, enforces its own role, Agency and resource-level authorisation and does not rely on frontend navigation or a client-supplied Agency context.
 
 ## What Serve Hub is responsible for
 
-- Common registration, and identity provisioning that links a Keycloak issuer and subject to the canonical SERVE User ID (the Serve RC User `osid`).
-- Common User and User Profile management APIs, transitioning from Serve Volunteering.
-- Agency management and lifecycle APIs, over one canonical Agency record that can participate on the Need side, the Volunteer side or both.
-- Agency self-service applications, review, approval and activation, and appointment of the first Agency Administrator.
-- Agency memberships (requests, approval, activation, suspension and termination) and operational role assignments.
-- Identity, Agency and credential verification, external Agency integration, and future volunteering network interoperability.
+**Organisation Management module**
 
-Serve Hub keeps workflow state (registration progress, Agency applications, membership requests, role assignments, approval history) in its own PostgreSQL database. Canonical records live in Serve RC.
+- Agency and organisation management over one canonical Agency record that can participate on the Need side, the Volunteer side or both.
+- Agency self-service applications, review, attestation, approval and activation, and appointment of the first Agency Administrator.
+- Agency lifecycle, memberships (requests, approval, activation, suspension and termination) and organisational role assignments.
+
+**Verification module**
+
+- Generic, domain-agnostic verification: email and mobile contact ownership, identity, Agency and credential verification.
+- Verification provider adapters, and verification requests, evidence, outcomes and lifecycle.
+- It must not depend on Organisation Management or on any SERVE-specific Volunteering, Need or Fulfil logic, so that other systems, including Identity, can reuse it.
+
+**Not Serve Hub's responsibility:** registration and identity provisioning (Identity), mobile OTP *authentication* (Identity and Keycloak; Hub Verification only proves contact ownership), User Profile and volunteer lifecycle (Serve Volunteering).
+
+Serve Hub keeps workflow state (Agency applications, membership requests, role assignments, approval and audit history, verification requests, evidence and outcomes) in its own PostgreSQL database, one schema per module. Canonical records live in Serve RC.
 
 ## Data ownership
 
 | Record | Owner | Storage |
 |---|---|---|
-| User, User Profile, Agency | Serve Hub | Serve RC |
-| Approved Agency membership | Serve Hub | Serve RC |
-| Registration progress | Serve Hub | PostgreSQL |
-| Agency application, membership request, operational role assignment, approval and audit history | Serve Hub | PostgreSQL |
-| Coordinator-to-Entity assignment, Agency Scope configuration | Serve Need | PostgreSQL |
+| User | Identity module (hosted in Serve Volunteering) | Serve RC Users |
+| IdentityMapping | Identity module | Serve RC or PostgreSQL, pending the validation spike (Volunteering #105) |
+| Registration workflow state | Identity module | Identity host database |
+| UserProfile and volunteer lifecycle | Serve Volunteering | Serve RC |
+| Agency, approved membership | Organisation Management (Serve Hub) | Serve RC |
+| Agency application, membership request, operational role assignment, approval and audit history | Organisation Management (Serve Hub) | Serve Hub PostgreSQL, schema `organisation` |
+| Verification request, evidence, outcome | Verification (Serve Hub) | Serve Hub PostgreSQL, schema `verification` |
+| Coordinator-to-Entity assignment, Agency Scope | Serve Need | Serve Need PostgreSQL |
 
 ## Architecture decisions
 
 - [ADR #73: Serve Hub and Phase 1 service and repository boundaries](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/73)
 - [ADR #74: Identity mapping, registration and contact verification approach](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/74)
 - [ADR #75: Agency, Agency Application, Membership and role model](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/75)
+- [ADR #104: Modular Serve Hub, pluggable Identity and reusable Verification](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/104). Amends parts of ADR #73, #74 and #75. Where they differ, #104 applies.
+
+## Modular architecture
+
+Serve Hub is one Spring Boot application with one deployment, one Docker image and one API base path (`/api/v1/serve-hub`). Modules communicate through Java capability interfaces. There are no separate microservices and no internal HTTP calls between modules.
+
+### Modules
+
+| Module | Package | Owns |
+|---|---|---|
+| Organisation Management | `org.sunbird.serve.hub.organisation` | Agency and organisation management, applications, review and activation, lifecycle, memberships, organisational roles. Schema `organisation`. |
+| Verification | `org.sunbird.serve.hub.verification` | Generic verification and its provider adapters, requests, evidence and outcomes. Schema `verification`. |
+| Shared technical infrastructure | `common`, `security`, `registry`, `database` | Error format and correlation IDs, Keycloak token validation, Serve RC client, module migration support. No business logic. |
+
+Each module has two kinds of package:
+
+- `api`: the public capability interfaces. The only package other modules may use.
+- `internal`: services, repositories, entities, configuration and adapters. Private to the module.
+
+Neither module exposes a capability yet. A capability interface is added together with the first feature that another module needs it for, rather than in advance. `package-info.java` in each `api` package states what the module will expose.
+
+### Dependency rules
+
+| From | To | Allowed |
+|---|---|---|
+| Organisation Management | `verification.api` | Yes |
+| Organisation Management | `verification.internal` (including repositories and tables) | **No** |
+| Verification | anything in `organisation` | **No** |
+| Any module | another module's `internal` package | **No** |
+| `api` package | any `internal` package | **No** |
+| Shared infrastructure (`common`, `security`, `registry`, `database`) | any business module | **No** |
+| Any module | shared infrastructure | Yes |
+| Module cycles | | **No** |
+| Repositories and entities | outside a module's `internal` package | **No** |
+
+Authorisation checks stay inside each module's services. Module boundaries do not change the deny-by-default security chain.
+
+These rules are executable. `ModuleBoundaryTest` applies them to the real code in every `./gradlew build` and in CI. `ModuleBoundaryRulesDetectViolationsTest` runs the same rules against deliberately violating and compliant fixture code, so a rule that stops detecting violations fails the build. Spring Modulith is not used.
+
+### Database ownership
+
+One PostgreSQL database, one schema per module, one Flyway history per schema:
+
+| Schema | Owner | Migrations | History table | Configuration |
+|---|---|---|---|---|
+| `public` | Hub baseline (foundation release) | `classpath:db/migration` | `public.flyway_schema_history` | `spring.flyway.*` |
+| `organisation` | Organisation Management | `classpath:db/organisation/migration` | `organisation.flyway_schema_history` | `serve.hub.organisation.schema` |
+| `verification` | Verification | `classpath:db/verification/migration` | `verification.flyway_schema_history` | `serve.hub.verification.schema` |
+
+- A module never reads or writes another module's schema. The Hub baseline in `public` stays as released and holds no business tables.
+- The module migration folders are deliberately **not** under `db/migration`, because Flyway scans that location recursively.
+- Existing foundation installations upgrade by starting the new version: the `public` history is untouched, and the two schemas are created and baselined. Nothing is dropped, `clean` is disabled, and a pre-existing non-empty schema without a history table makes startup fail instead of being modified. This is covered by `UpgradeFromFoundationTest`.
+- Future JPA entities map to their module schema (`@Table(schema = "organisation")`). Hibernate stays on `validate`.
+
+#### Database deployment prerequisites
+
+Before the first start of this version in any environment (new or upgraded from the foundation release):
+
+1. **Privilege to create the module schemas.** The application's database user (`DB_USERNAME`) needs `CREATE` on the database, for example `GRANT CREATE ON DATABASE serve_hub TO <app_user>;`. If the deployment policy does not allow that, an administrator creates the two schemas, owned by the application user, before the first start:
+   ```sql
+   CREATE SCHEMA IF NOT EXISTS organisation AUTHORIZATION <app_user>;
+   CREATE SCHEMA IF NOT EXISTS verification AUTHORIZATION <app_user>;
+   ```
+   Pre-created schemas must be empty. Flyway adopts an empty schema; a non-empty one without a Flyway history makes startup fail and is not modified.
+2. **The application user must own, or have `CREATE` and `USAGE` on, each module schema** so that later migrations can create tables in it.
+3. **Distinct schema names.** `serve.hub.organisation.schema` and `serve.hub.verification.schema` must differ from each other and must not be `public`, `information_schema` or start with `pg_`. Names are lower-case letters, digits and underscores, starting with a letter. A violation fails startup before any database connection or migration.
+4. **Back up the database before upgrading**, as for any release with migrations. The upgrade itself only adds schemas and never alters or drops existing objects.
+
+#### Schema names are immutable after first start
+
+Once an environment has started with a given `serve.hub.<module>.schema`, that value must not change. Changing it does not move or rename anything: the application would create a new, empty schema and continue there, leaving all existing module data and its migration history behind in the old schema. Renaming a schema, if ever needed, is a manual, planned database migration (stop the Hub, `ALTER SCHEMA ... RENAME TO ...`, update the setting, start), not a configuration change. The defaults (`organisation`, `verification`) are recommended for every environment.
+
+### Configuration namespaces
+
+Each module reads only its own namespace: `serve.hub.organisation.*` and `serve.hub.verification.*` (today only `schema`, defaulting to the module name). Shared settings keep their existing names (`serve.hub.security.*`, `serve.hub.registry.*`, `DB_*`, `KEYCLOAK_*`, `REGISTRY_*`).
+
+### Future independent packaging and adoption
+
+The boundaries are designed so a module can later be packaged on its own, for example as a Gradle submodule, or adopted in a deployment without the other. Today that is a design intent, not a delivered feature. What already supports it: no dependency from Verification to Organisation, a single `api` surface per module, a self-contained schema and migration folder per module, and a module-scoped configuration namespace. Verification in particular is meant to be reusable by Identity (Serve Volunteering) and other consumers. Alternative hosting of Identity, or an external Identity system, is an architectural objective of ADR #104 and is not implemented.
+
+### Future: Integration and Network Interoperability
+
+A third module is planned for external system integration, integration with other volunteering platforms, network discovery and protocol-based interoperability. It is **documented only**: there is no code, package or placeholder for it. It will follow the same rules (own `api` and `internal` packages, own schema if needed, no dependency from Verification) when it is scheduled.
 
 ## Development
 
 ### Status
 
-The service foundation is in place: application skeleton, PostgreSQL with Flyway, Keycloak token validation, a Serve RC client, build, container and CI. No business capability (registration, identity mapping, Agencies, memberships, roles, verification) is implemented yet. Those follow in later issues.
+The service foundation (application skeleton, PostgreSQL with Flyway, Keycloak token validation, a Serve RC client, build, container and CI) and the modular structure (Organisation Management and Verification modules, boundary tests, per-module schemas) are in place. No business capability (Agencies, applications, memberships, roles, verification workflows) is implemented yet. Those follow in later issues.
 
 ### Technology stack
 
@@ -66,21 +162,37 @@ The service foundation is in place: application skeleton, PostgreSQL with Flyway
 | PostgreSQL | 16 (driver 42.7.x) | The Hub's own database. |
 | Flyway | 11.7.x (Boot managed) | Schema migrations. Hibernate only validates. |
 | springdoc-openapi | 2.8.17 | OpenAPI document and Swagger UI. |
-| Tests | JUnit 5, Mockito, Testcontainers, AssertJ | Boot managed versions. |
+| Tests | JUnit 5, Mockito, Testcontainers, AssertJ, ArchUnit 1.5.1 | Boot managed versions, except ArchUnit (module boundary rules). |
 
 ### Package structure
 
 ```
 org.sunbird.serve.hub
 ├── ServeHubApplication
-├── common     ApiError, GlobalExceptionHandler, CorrelationIdFilter, OpenApiConfig
-├── security   SecurityConfig, JwtProperties, AudienceValidator,
-│              SecurityErrorHandler, AuthenticatedIdentity, AuthContextController
-└── registry   RegistryClient, RegistryClientConfig, RegistryProperties,
-               RegistrySearch, RegistryException
+│
+├── common        shared: ApiError, GlobalExceptionHandler, CorrelationIdFilter, OpenApiConfig
+├── security      shared: SecurityConfig, JwtProperties, AudienceValidator,
+│                 SecurityErrorHandler, AuthenticatedIdentity, AuthContextController
+├── registry      shared: RegistryClient, RegistryClientConfig, RegistryProperties,
+│                 RegistrySearch, RegistryException
+├── database      shared: ModuleSchema, ModuleMigrations
+│
+├── organisation  Organisation Management module
+│   ├── api       public capability interfaces (none yet)
+│   └── internal  OrganisationModuleConfig, OrganisationProperties (private)
+└── verification  Verification module
+    ├── api       public capability interfaces (none yet)
+    └── internal  VerificationModuleConfig, VerificationProperties (private)
 ```
 
-Business capabilities add their own packages when they are implemented. Migrations are in `src/main/resources/db/migration`.
+```
+src/main/resources/db
+├── migration                  Hub baseline, schema public (foundation release, unchanged)
+├── organisation/migration     Organisation Management migrations, schema organisation
+└── verification/migration     Verification migrations, schema verification
+```
+
+See [Modular architecture](#modular-architecture) for the module rules. Business capabilities add classes to their module's `api` and `internal` packages. There is no package for the future Integration and Network Interoperability module.
 
 ### Prerequisites
 
@@ -142,8 +254,8 @@ The service listens on `http://localhost:9080/api/v1/serve-hub`. Flyway runs at 
 
 | Kind | Where | What is real, what is mocked |
 |---|---|---|
-| Unit tests | `ConfigurationTest`, `CorrelationIdFilterTest`, `AuthenticatedIdentityTest` | No network. |
-| Mocked integration tests | `ApplicationStartupTest`, `DatabaseMigrationTest`, `ReadinessTest`, `SecurityIntegrationTest`, `SwaggerEnabledIntegrationTest`, `ErrorHandlingIntegrationTest`, `RegistryClientTest` | Real application and **real PostgreSQL 16** (Testcontainers). **Keycloak is mocked**: a local server provides a JWKS and the tests sign tokens with its key. **Serve RC is mocked**: a local HTTP fake. |
+| Unit and architecture tests | `ConfigurationTest`, `CorrelationIdFilterTest`, `AuthenticatedIdentityTest`, `ModuleSchemaTest`, `Organisation/VerificationConfigurationTest`, `ModuleBoundaryTest`, `ModuleBoundaryRulesDetectViolationsTest` | No network, no database. |
+| Mocked integration tests | `ModuleMigrationsTest`, `UpgradeFromFoundationTest` (real PostgreSQL only), `ApplicationStartupTest`, `DatabaseMigrationTest`, `ReadinessTest`, `SecurityIntegrationTest`, `SwaggerEnabledIntegrationTest`, `ErrorHandlingIntegrationTest`, `RegistryClientTest` | Real application and **real PostgreSQL 16** (Testcontainers). **Keycloak is mocked**: a local server provides a JWKS and the tests sign tokens with its key. **Serve RC is mocked**: a local HTTP fake. |
 | Live tests (`@Tag("live")`) | `org.sunbird.serve.hub.live` | **Real Keycloak and real Serve RC**. Excluded from `test` and CI. Skipped unless the variables below are set. |
 
 Live test variables: `LIVE_KEYCLOAK_ISSUER_URI`, `LIVE_KEYCLOAK_AUDIENCE`, `LIVE_KEYCLOAK_ACCESS_TOKEN` (short-lived token of a test account), `LIVE_REGISTRY_BASE_URL`, `LIVE_REGISTRY_ENTITY`, optional `LIVE_REGISTRY_AUTH_TOKEN`. The Registry test only reads. Use non-production instances.
@@ -181,7 +293,7 @@ Limitations of this decision:
 - Stateless OAuth2 Resource Server. Keycloak is the only authentication mechanism; the Hub issues no tokens.
 - Each token must have a valid RS256 signature (keys from the realm JWKS), the configured issuer, a valid expiry and not-before time (60 seconds of clock skew), the configured audience, `typ=Bearer` and a subject. Anything else returns `401`. The `typ` check rejects ID and refresh tokens from the same realm, which share the issuer and signing key.
 - Deny by default. Public: `GET` on the three health paths. `/v3/api-docs/**` and `/swagger-ui/**` are public only when `SPRINGDOC_ENABLED=true`; otherwise they are not served. Everything else under the API base path requires a valid token. Every other `/actuator/**` path is denied even to authenticated callers, and only `health` is exposed.
-- Identity is `(issuer, subject)`. The subject is not assumed to be a Serve RC User `osid`, and email is not used as an identifier. Mapping to SERVE users is a later capability.
+- The authenticated identity is `(issuer, subject)`. The subject is not assumed to be a Serve RC User `osid`, and email is not used as an identifier. Mapping tokens to SERVE Users belongs to the Identity module (ADR #104), not to Serve Hub.
 - `GET /auth/identity` returns `{"issuer": "...", "subject": "..."}` for a valid token, as a minimal check of the integration. It returns nothing else.
 - Roles, Agency membership checks and mobile OTP are not implemented.
 - The Keycloak realm must put the Hub's audience into access tokens, for example with an Audience mapper on the client scope. A realm that does not will have every token rejected with `401`.
@@ -189,18 +301,18 @@ Limitations of this decision:
 
 ### Database migrations
 
-Flyway runs at startup from `src/main/resources/db/migration` (`V<n>__<description>.sql`). `spring.jpa.hibernate.ddl-auto` is `validate`, so Hibernate never creates or alters schema. Never edit an applied migration; add a new one. `V1` is an empty baseline.
+Flyway runs at startup, once for the Hub baseline and once per module, each with its own schema, location and history table (see [Database ownership](#database-ownership)). Migration files are named `V<n>__<description>.sql`. A module's migrations go in `src/main/resources/db/<module>/migration` and must not reference another module's schema. `spring.jpa.hibernate.ddl-auto` is `validate`, so Hibernate never creates or alters schema. Never edit an applied migration; add a new one. All baselines (`V1`) are empty. Migrations only move forward and `clean` is disabled.
 
 ### Serve RC client
 
-`RegistryClient` follows the conventions of the other SERVE services (`<base>/<Entity>`, `/<Entity>/<osid>`, `/<Entity>/search`). It has `get`, `search`, `create` and `update`, connect and read timeouts, and maps failures to `RegistryException` (unauthorized, forbidden, not found, conflict, rejected, unavailable, timeout, invalid response). Reads (`get`, `search`) are retried once on timeout, `408`, `429`, `502`, `503`, `504` or connection failure, with a 200 ms pause; other errors are not retried. Writes (`create`, `update`) are sent exactly once. It contains no domain logic, identity mapping or caching.
+`RegistryClient` follows the conventions of the other SERVE services (`<base>/<Entity>`, `/<Entity>/<osid>`, `/<Entity>/search`). It has `get`, `search`, `create` and `update`, connect and read timeouts, and maps failures to `RegistryException` (unauthorized, forbidden, not found, conflict, rejected, unavailable, timeout, invalid response). Reads (`get`, `search`) are retried once on timeout, `408`, `429`, `502`, `503`, `504` or connection failure, with a 200 ms pause; other errors are not retried. Writes (`create`, `update`) are sent exactly once. It is shared infrastructure: it contains no domain logic, identity mapping or caching, and no module-specific code.
 
 Authentication to Serve RC must be chosen explicitly with `REGISTRY_AUTH_MODE` (`BEARER` or `UNAUTHENTICATED`). There is no default, and an empty value, an unknown value, a `BEARER` mode without a token, or a token with `UNAUTHENTICATED` all fail startup.
 
 Differences from Volunteering's `RcService`, for awareness:
 
 - Same: base URL form, `/<Entity>`, `/<Entity>/<id>`, `/<Entity>/search` with `{offset, limit, filters:{field:{eq}}}`, create and update through an envelope, nulls omitted from requests.
-- Entity names are passed in by the caller. Volunteering uses `Users` (plural), `UserProfile` and `Agency`; the Hub does not hard-code them. Hub #5 must use the names the Registry schemas define.
+- Entity names are passed in by the caller. Volunteering uses `Users` (plural), `UserProfile` and `Agency`; the Hub does not hard-code them. The Organisation module must use the names the Registry schemas define (for example `Agency`).
 - Not supported: `DELETE`, sub-resource calls such as `/UserProfile/{id}/volunteeringHours`, and listing a whole entity with `GET /<Entity>`.
 - Timeouts are 5 s connect and 30 s read (Volunteering: 10 s and 60 s). Volunteering enables Netty wiretap on its Registry client, which logs payloads; the Hub never does.
 - The Hub maps failures to typed errors. Volunteering lets the raw WebClient exceptions propagate.
@@ -213,9 +325,9 @@ Implemented here: Hub #1 (service foundation, token validation, configuration, h
 
 | Item | Status | Where it belongs |
 |---|---|---|
-| Permission-based authorisation: roles, membership checks, cross-service authorisation, and the sample endpoint that denies a caller lacking a permission (Hub #1) | Deferred | Roles and memberships (ADR #75), with the first capability that needs them |
-| Keycloak Admin API client, service-account token caching and refresh, identity provisioning (Hub #2) | Deferred | Identity provisioning work (Hub #5, #6) |
-| Registry identity-resolution caching and Keycloak-to-User mapping | Deferred | Hub #5 |
+| Permission-based authorisation: roles, membership checks, cross-service authorisation, and the sample endpoint that denies a caller lacking a permission (Hub #1) | Deferred | Organisation Management roles and memberships, with the first capability that needs them |
+| Keycloak Admin API client, service-account token caching and refresh (Hub #2) | Deferred. ADR #104 moves identity provisioning to the Identity module, so whether Hub needs this client at all is to be decided | Hub #2 scope review |
+| Registry identity-resolution caching and Keycloak-to-User mapping (Hub #5) | Not in Hub under ADR #104; it belongs to the Identity module | Identity module (Serve Volunteering) |
 | CORS | Not configured; browser calls from Serve UI are blocked | Serve UI integration |
 | Staging deployment, environment promotion, rollback validation, pipeline dry run (Hub #3) | Not done | Deployment milestone |
 | Live tests against real Keycloak and Serve RC | Written, never run (no sandbox) | Run `./gradlew liveTest` when instances are available |
@@ -234,7 +346,8 @@ Practical steps:
 
 1. Branch from `main` (`feature/<topic>`). Do not commit directly to `main`.
 2. Run `./gradlew build` before pushing. CI runs the same command and builds the Docker image.
-3. Add or change schema only through a new Flyway migration.
+3. Add or change schema only through a new Flyway migration in the owning module's `db/<module>/migration` folder.
+   Keep module code in the module's packages, expose to other modules only through its `api` package, and keep repositories and entities in `internal`. The architecture tests fail the build if a rule in [Dependency rules](#dependency-rules) is broken.
 4. New endpoints are protected by default. Do not add `permitAll` paths without review, and do not log tokens, request bodies or personal data.
 5. Mark any test that needs a real Keycloak or Serve RC with `@Tag("live")` so it stays out of CI.
 ## Licence
