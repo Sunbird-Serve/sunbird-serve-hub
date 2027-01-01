@@ -66,8 +66,21 @@ public interface ConsumerVerifications {
     Optional<VerificationView> find(VerificationId id);
 
     /**
+     * Returns the request only if it belongs to this consumer <b>and</b> was made for exactly this
+     * assertion value, in any status. Use it to read the outcome, the method and the time the
+     * outcome was established ({@link VerificationView#completedAt()}) for a value in one call.
+     */
+    Optional<VerificationView> findForAssertion(VerificationId id, String assertionValue);
+
+    /**
      * True only if the request belongs to this consumer, is {@code COMPLETED} with outcome
      * {@code VERIFIED}, and was made for exactly this assertion value.
+     *
+     * <p>It states that this exact value <b>was</b> verified, by the request's method, at
+     * {@code completedAt}. It does not say that the fact is still true today, and it has no expiry
+     * of its own: a mobile number verified a year ago may have changed hands. How old a
+     * verification may be is the consuming module's decision; read the timestamp with
+     * {@link #findForAssertion}.
      */
     boolean isVerified(VerificationId id, String assertionValue);
 }

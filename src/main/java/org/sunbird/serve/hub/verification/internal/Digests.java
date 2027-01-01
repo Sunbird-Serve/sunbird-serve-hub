@@ -43,8 +43,17 @@ final class Digests {
         return hmac("assertion", type, value);
     }
 
+    /** Bound to one request: the same secret for two requests gives two different digests. */
     String challenge(UUID requestId, String secret) {
         return hmac("challenge", requestId.toString(), secret);
+    }
+
+    /**
+     * Fixed-label HMAC that identifies the key without revealing it. Stored per key ID so that
+     * every instance and restart can prove it uses the same key.
+     */
+    String keyCheck() {
+        return hmac("key-check", keyId);
     }
 
     String fingerprint(String type, String subjectNamespace, String subjectId, String assertionDigest,

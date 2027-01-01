@@ -61,6 +61,17 @@ class PublicContractTest {
                 VerificationOutcome.NOT_VERIFIED, VerificationOutcome.INCONCLUSIVE);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"someone@example.org", "+919800000001", "provider said no", "{\"raw\":1}", "a/b"})
+    void evidenceReferencesCannotHoldContactValuesOrFreeText(String reference) {
+        assertThatThrownBy(() -> new EvidenceReference("PROVIDER_TRANSACTION", reference))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining(reference);
+        assertThatThrownBy(() -> new EvidenceReference("PROVIDER_TRANSACTION", "x".repeat(129)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatCode(() -> new EvidenceReference("PROVIDER_TRANSACTION", "txn:2026.01-abc_9"))
+                .doesNotThrowAnyException();
+    }
+
     @Test
     void exceptionMessagesAreFixed() {
         for (VerificationException.Reason reason : VerificationException.Reason.values()) {

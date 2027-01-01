@@ -28,6 +28,9 @@ import org.springframework.validation.annotation.Validated;
  *                    environment ({@code VERIFICATION_DIGEST_KEY}), never in source
  * @param digestKeyId identifier of {@code digestKey}, stored with each request so that the key can
  *                    be rotated later
+ * @param initiationLease how long one caller may hold the right to call a method adapter for a
+ *                    request before another caller may retry. Adapter calls must time out well
+ *                    within it (see the Verification ADR)
  * @param types       the verification types this deployment supports, each with its methods in
  *                    order of preference
  * @param methods     settings per method
@@ -39,6 +42,7 @@ record VerificationProperties(
         @NotBlank @Pattern(regexp = "^[a-z][a-z0-9_]{0,62}$") @DefaultValue("verification") String schema,
         String digestKey,
         @NotBlank @Pattern(regexp = "^[a-z0-9-]{1,32}$") @DefaultValue("k1") String digestKeyId,
+        @NotNull @DefaultValue("60s") Duration initiationLease,
         @Valid @DefaultValue List<TypeConfig> types,
         @Valid @DefaultValue List<MethodConfig> methods,
         @Valid @DefaultValue List<ConsumerConfig> consumers) {
@@ -65,6 +69,6 @@ record VerificationProperties(
     @Override
     public String toString() {
         return "VerificationProperties[schema=" + schema + ", digestKey=<redacted>, digestKeyId=" + digestKeyId
-                + ", types=" + types + ", methods=" + methods + ", consumers=" + consumers + "]";
+                + ", initiationLease=" + initiationLease + ", types=" + types + ", methods=" + methods + ", consumers=" + consumers + "]";
     }
 }

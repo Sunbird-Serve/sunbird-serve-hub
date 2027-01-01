@@ -22,6 +22,11 @@ public class TestChallengeAdapter implements VerificationMethodAdapter {
 
     public final AtomicBoolean providerDown = new AtomicBoolean();
     public final AtomicInteger initiations = new AtomicInteger();
+    /** Simulated provider latency, to widen race windows. */
+    public final java.util.concurrent.atomic.AtomicLong delayMillis = new java.util.concurrent.atomic.AtomicLong();
+    /** When set, every request gets this code instead of a random one. */
+    public final java.util.concurrent.atomic.AtomicReference<String> fixedCode =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private final Map<VerificationId, String> delivered = new ConcurrentHashMap<>();
 
     @Override
@@ -37,10 +42,20 @@ public class TestChallengeAdapter implements VerificationMethodAdapter {
     @Override
     public InitiationResult initiate(InitiationContext context) {
         initiations.incrementAndGet();
+        long delay = delayMillis.get();
+        if (delay > 0) {
+            try {
+                Thread.sleep(delay);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (providerDown.get()) {
             return new Unavailable("PROVIDER_TIMEOUT");
         }
-        String code = String.format("%06d", java.util.concurrent.ThreadLocalRandom.current().nextInt(1_000_000));
+        String fixed = fixedCode.get();
+        String code = fixed != null ? fixed
+                : String.format("%06d", java.util.concurrent.ThreadLocalRandom.current().nextInt(1_000_000));
         delivered.put(context.id(), code);
         return new ChallengeIssued(code);
     }

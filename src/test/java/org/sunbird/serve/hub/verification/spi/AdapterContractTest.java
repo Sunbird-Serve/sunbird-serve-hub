@@ -55,6 +55,10 @@ class AdapterContractTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Completed(null, "OK", List.of())).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new Pending("has space")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Pending("job-for-someone@example.org")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Pending("+919800000001")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Unavailable("Provider said: timeout")).as("reason codes are codes, not messages")
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Unavailable(null)).isInstanceOf(IllegalArgumentException.class);
     }
 

@@ -59,6 +59,20 @@ class NonInteractiveAndAsyncVerificationTest extends AbstractVerificationIntegra
         assertThat(alpha.initiate(crashed.id(), "REG-2").outcome()).contains(VerificationOutcome.VERIFIED);
     }
 
+    @Test
+    void adapterResultThatWouldStoreTheAssertionValueIsRefused() {
+        VerificationView v = alpha.request(request(ORGANISATION, "LEAK-NGO-778899"));
+
+        assertThat(v.status()).as("not stored, not an outcome").isEqualTo(VerificationStatus.REQUESTED);
+        assertThat(v.outcome()).isEmpty();
+        assertThat(jdbc.queryForList("SELECT reason_code FROM verification.verification_event WHERE request_id = ? "
+                + "AND event_type = 'INITIATION_FAILED'", String.class, v.id().value()))
+                .containsExactly("ADAPTER_CONTRACT_VIOLATION");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM verification.verification_evidence WHERE request_id = ?",
+                Integer.class, v.id().value())).isZero();
+        assertThat(rowAsText(v.id())).doesNotContain("778899");
+    }
+
     // ---- asynchronous ---------------------------------------------------------------------------
 
     private VerificationView startAsync(String value) {

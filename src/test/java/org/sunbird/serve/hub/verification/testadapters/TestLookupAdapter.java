@@ -47,6 +47,11 @@ public class TestLookupAdapter implements VerificationMethodAdapter {
             return new Completed(VerificationOutcome.VERIFIED, "REGISTRY_MATCH",
                     List.of(new EvidenceReference("PROVIDER_TRANSACTION", "txn-" + context.id())));
         }
+        if (value.startsWith("LEAK-")) {
+            // A faulty adapter that copies the value being verified into stored provider data.
+            return new Completed(VerificationOutcome.VERIFIED, "REGISTRY_MATCH",
+                    List.of(new EvidenceReference("PROVIDER_RECORD", "record-" + value)));
+        }
         if (value.startsWith("UNKNOWN-")) {
             return new Completed(VerificationOutcome.INCONCLUSIVE, "REGISTRY_AMBIGUOUS", List.of());
         }

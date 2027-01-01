@@ -33,7 +33,45 @@ class LifecycleAndDigestsTest {
     private static RequestRecord fresh() {
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
         return RequestRecord.created(UUID.randomUUID(), "alpha", "k", "f".repeat(64), "registration", "r1",
-                "MOBILE_OWNERSHIP", "a".repeat(64), "k1", "TEST_CHALLENGE", null, now, now.plusSeconds(600));
+                "MOBILE_OWNERSHIP", "a".repeat(64), "k1", "TEST_CHALLENGE", null, UUID.randomUUID(),
+                now.plusSeconds(60), now, now.plusSeconds(600));
+    }
+
+    @Test
+    void everyTerminalStateDropsTheChallengeDigestAndTheClaim() {
+        Instant t = Instant.parse("2026-01-01T00:01:00Z");
+        RequestRecord waiting = fresh().challengeIssued("c".repeat(64), 3, t);
+        assertThat(waiting.challengeDigest()).isNotNull();
+        assertThat(waiting.initiationToken()).as("claim released on initiation").isNull();
+        for (RequestRecord end : new RequestRecord[] {
+                waiting.completed(VerificationOutcome.VERIFIED, "CHALLENGE_PASSED", t),
+                waiting.failedAttempt(t).completed(VerificationOutcome.NOT_VERIFIED, "ATTEMPTS_EXHAUSTED", t),
+                waiting.expired(t), waiting.cancelled(t)}) {
+            assertThat(end.status().isTerminal()).isTrue();
+            assertThat(end.challengeDigest()).as("%s", end.status()).isNull();
+            assertThat(end.initiationToken()).isNull();
+            assertThat(end.initiationLeaseUntil()).isNull();
+        }
+        assertThat(waiting.failedAttempt(t).challengeDigest()).as("kept while still waiting").isNotNull();
+        assertThat(fresh().touched(t).initiationToken()).as("failed initiation releases the claim").isNull();
+    }
+
+    @Test
+    void claimIsHonouredUntilTheLeaseEnds() {
+        RequestRecord r = fresh();
+        assertThat(r.initiationClaimedAt(r.createdAt())).isTrue();
+        assertThat(r.initiationClaimedAt(r.initiationLeaseUntil())).as("lease end is exclusive").isFalse();
+        assertThatThrownBy(() -> r.challengeIssued("c".repeat(64), 3, r.createdAt())
+                .claimed(UUID.randomUUID(), r.expiresAt(), r.createdAt())).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void providerDataEchoingTheAssertionIsDetected() {
+        assertThat(ProviderData.contains("txn-919800000001", "+919800000001")).isTrue();
+        assertThat(ProviderData.contains("ref.someone.example.org", "someone.example.org")).isTrue();
+        assertThat(ProviderData.contains("REF-SOMEONE@EXAMPLE", "someone@example")).isTrue();
+        assertThat(ProviderData.contains("txn-5f1c0a", "+919800000001")).isFalse();
+        assertThat(ProviderData.contains("REGISTRY_MATCH", "c2")).as("short values are not matched").isFalse();
     }
 
     @Test

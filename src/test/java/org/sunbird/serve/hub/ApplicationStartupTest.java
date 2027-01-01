@@ -55,7 +55,7 @@ class ApplicationStartupTest extends AbstractIntegrationTest {
                 + "WHERE version IS NOT NULL ORDER BY installed_rank", String.class)).containsExactly("1:true", "2:true");
         assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
                 String.class, "verification")).containsExactlyInAnyOrder("flyway_schema_history",
-                "verification_request", "verification_event", "verification_evidence");
+                "verification_request", "verification_event", "verification_evidence", "verification_digest_key");
     }
 
     @Test

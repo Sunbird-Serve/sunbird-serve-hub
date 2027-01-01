@@ -44,11 +44,22 @@ import org.sunbird.serve.hub.verification.spi.Unavailable;
 /**
  * Default implementation of the Verification capability.
  *
- * <p>Concurrency: every state change happens in a transaction holding the row lock
+ * <p>Transactions and locks: every state change happens in a short transaction holding the row lock
  * ({@code SELECT ... FOR UPDATE}) and re-checks the status after locking, so concurrent or
- * duplicate calls cannot complete a request twice or overwrite an outcome. Adapter calls, which may
- * do I/O, are made outside transactions; their result is applied only if the request is still in
- * the state the call was made for.
+ * duplicate calls cannot complete a request twice or overwrite an outcome. <b>No transaction or
+ * row lock is held while an adapter is called.</b> An adapter call happens between two
+ * transactions, and its result is applied only if the request is still in the state the call was
+ * made for.
+ *
+ * <p>Initiation claim: before calling {@code initiate} on an adapter, a caller records an
+ * initiation token with a lease ({@code serve.hub.verification.initiation-lease}) in the same
+ * transaction that checks the status. While the lease runs, other callers get the current state
+ * back without calling the adapter, so a request is not delivered twice. The creator claims in the
+ * insert itself. A lease left by a crashed caller expires and can be taken over. The result is
+ * applied only by the current claim holder.
+ *
+ * <p>Polling ({@code refresh}) is not claimed: concurrent refreshes may each poll the provider, and
+ * only the first result is applied. Polls are expected to be read-only at the provider.
  *
  * <p>Logs contain request IDs, consumer, type, method, status and outcome only: never assertion
  * values, subject IDs, responses or challenge secrets.
@@ -120,9 +131,13 @@ class VerificationService implements VerificationCapability {
             }
 
             Instant now = now();
+            // The creator holds the initiation claim from the start, so a concurrent initiate() on
+            // the new request cannot call the adapter a second time.
+            UUID claim = UUID.randomUUID();
             RequestRecord created = RequestRecord.created(UUID.randomUUID(), consumer.value(), request.idempotencyKey(),
                     fingerprint, request.subject().namespace(), request.subject().id(), type, assertionDigest,
-                    digests.keyId(), method.method().code(), correlationId(), now, now.plus(method.ttl()));
+                    digests.keyId(), method.method().code(), correlationId(), claim,
+                    now.plus(settings.initiationLease()), now, now.plus(method.ttl()));
             try {
                 inTransaction(() -> {
                     repository.insert(created);
@@ -136,9 +151,14 @@ class VerificationService implements VerificationCapability {
             }
             log.info("Verification {} created (consumer={}, type={}, method={})", created.id(), consumer, type,
                     created.method());
-            return initiateNow(created, request.assertionValue());
+            return initiateNow(created, request.assertionValue(), claim);
         }
 
+        /**
+         * Retries initiation. The adapter is called only by the caller that obtains the initiation
+         * claim; concurrent callers, and callers while a lease is held, get the current state back
+         * without calling the adapter.
+         */
         @Override
         public VerificationView initiate(VerificationId id, String assertionValue) {
             Objects.requireNonNull(assertionValue, "assertionValue");
@@ -148,10 +168,23 @@ class VerificationService implements VerificationCapability {
                     || !Digests.same(digest, current.assertionDigest())) {
                 throw new VerificationException(Reason.ASSERTION_MISMATCH);
             }
-            if (current.status() != VerificationStatus.REQUESTED) {
-                return inTransaction(() -> view(current));
+            UUID claim = UUID.randomUUID();
+            Optional<RequestRecord> claimed = inTransaction(() -> {
+                RequestRecord locked = lockOrThrow(id);
+                Instant now = now();
+                if (locked.isExpiredAt(now)) {
+                    expire(locked, now);
+                    return Optional.<RequestRecord>empty();
+                }
+                if (locked.status() != VerificationStatus.REQUESTED || locked.initiationClaimedAt(now)) {
+                    return Optional.<RequestRecord>empty();
+                }
+                return Optional.of(repository.update(locked.claimed(claim, now.plus(settings.initiationLease()), now)));
+            });
+            if (claimed.isEmpty()) {
+                return inTransaction(() -> view(current(id).orElseThrow()));
             }
-            return initiateNow(current, assertionValue);
+            return initiateNow(claimed.get(), assertionValue, claim);
         }
 
         @Override
@@ -240,16 +273,21 @@ class VerificationService implements VerificationCapability {
         }
 
         @Override
-        public boolean isVerified(VerificationId id, String assertionValue) {
+        public Optional<VerificationView> findForAssertion(VerificationId id, String assertionValue) {
+            Objects.requireNonNull(id, "id");
             Objects.requireNonNull(assertionValue, "assertionValue");
-            Optional<RequestRecord> current = inTransaction(() -> current(id));
-            if (current.isEmpty() || current.get().outcome() != VerificationOutcome.VERIFIED) {
-                return false;
-            }
-            RequestRecord r = current.get();
             Digests digests = settings.digests();
-            return r.digestKeyId().equals(digests.keyId())
-                    && Digests.same(digests.assertion(r.type(), assertionValue), r.assertionDigest());
+            return inTransaction(() -> current(id)
+                    .filter(r -> r.digestKeyId().equals(digests.keyId())
+                            && Digests.same(digests.assertion(r.type(), assertionValue), r.assertionDigest()))
+                    .map(VerificationService.this::view));
+        }
+
+        @Override
+        public boolean isVerified(VerificationId id, String assertionValue) {
+            return findForAssertion(id, assertionValue)
+                    .filter(v -> v.hasOutcome(VerificationOutcome.VERIFIED))
+                    .isPresent();
         }
 
         // ---- helpers ------------------------------------------------------------------------------
@@ -262,12 +300,20 @@ class VerificationService implements VerificationCapability {
             return inTransaction(() -> view(current(new VerificationId(existing.id())).orElseThrow()));
         }
 
-        private VerificationView initiateNow(RequestRecord before, String assertionValue) {
+        /**
+         * Calls the adapter as the holder of {@code claim}, outside any transaction and without a
+         * row lock, then applies the result in a short transaction, only if this caller still holds
+         * the claim and the request is still REQUESTED.
+         */
+        private VerificationView initiateNow(RequestRecord before, String assertionValue, UUID claim) {
             Optional<VerificationSettings.MethodSettings> method = methodOf(before);
-            InitiationResult result = method.isEmpty()
+            InitiationResult adapterResult = method.isEmpty()
                     ? new Unavailable("METHOD_NOT_CONFIGURED")
                     : call(before, "initiate", () -> method.get().adapter().initiate(new InitiationContext(
                             new VerificationId(before.id()), new VerificationType(before.type()), assertionValue)));
+            InitiationResult result = ProviderData.echoesAssertion(adapterResult, assertionValue)
+                    ? contractViolation(before)
+                    : adapterResult;
             return inTransaction(() -> {
                 RequestRecord current = lockOrThrow(new VerificationId(before.id()));
                 Instant now = now();
@@ -275,7 +321,14 @@ class VerificationService implements VerificationCapability {
                     return view(expire(current, now));
                 }
                 if (current.status() != VerificationStatus.REQUESTED) {
-                    // Initiated, completed or cancelled concurrently. Keep what is stored.
+                    // Cancelled concurrently (or already initiated). Keep what is stored.
+                    return view(current);
+                }
+                if (!claim.equals(current.initiationToken())) {
+                    // Our lease ran out during the adapter call and another caller took over. That
+                    // caller's result applies; ours is discarded. See the ADR on provider timeouts.
+                    log.warn("Verification {} initiation result discarded: the initiation claim was taken over after "
+                            + "its lease expired (method={})", current.id(), current.method());
                     return view(current);
                 }
                 if (result instanceof Completed c) {
@@ -353,6 +406,13 @@ class VerificationService implements VerificationCapability {
 
     private static String methodActor(RequestRecord r) {
         return "method:" + r.method();
+    }
+
+    /** An adapter result that would store the assertion value is refused, never stored. */
+    private static Unavailable contractViolation(RequestRecord r) {
+        log.warn("Verification {} method {} returned provider data containing the assertion value; treated as "
+                + "unavailable and not stored", r.id(), r.method());
+        return new Unavailable("ADAPTER_CONTRACT_VIOLATION");
     }
 
     /** Calls an adapter. Failures become Unavailable; only the exception class is logged. */

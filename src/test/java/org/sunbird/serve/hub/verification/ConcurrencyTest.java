@@ -91,6 +91,73 @@ class ConcurrencyTest extends AbstractVerificationIntegrationTest {
         assertThat(challenge.initiations.get() - before).as("initiated once").isOne();
     }
 
+    private VerificationView requestedAfterOutage(String mobile) {
+        challenge.providerDown.set(true);
+        VerificationView v = alpha.request(request(MOBILE, mobile));
+        challenge.providerDown.set(false);
+        assertThat(v.status()).isEqualTo(VerificationStatus.REQUESTED);
+        return v;
+    }
+
+    @Test
+    void simultaneousInitiationCallsTheAdapterOnce() throws Exception {
+        VerificationView v = requestedAfterOutage("+919800000420");
+        challenge.delayMillis.set(400);
+        int before = challenge.initiations.get();
+
+        List<VerificationView> views = race(THREADS, () -> alpha.initiate(v.id(), "+919800000420"));
+
+        assertThat(challenge.initiations.get() - before).as("one adapter call, so one code delivered").isOne();
+        assertThat(views).extracting(VerificationView::status)
+                .containsOnly(VerificationStatus.REQUESTED, VerificationStatus.IN_PROGRESS);
+        assertThat(alpha.find(v.id()).orElseThrow().status()).isEqualTo(VerificationStatus.IN_PROGRESS);
+        assertThat(events(v.id())).filteredOn(e -> e.startsWith("INITIATED")).hasSize(1);
+        // The single delivered code is the valid one.
+        assertThat(alpha.respond(v.id(), challenge.deliveredCode(v.id())).result()).isEqualTo(Result.ACCEPTED);
+    }
+
+    @Test
+    void initiationWhileAnotherCallerHoldsTheLeaseDoesNotCallTheAdapter() {
+        VerificationView v = requestedAfterOutage("+919800000421");
+        jdbc.update("UPDATE verification.verification_request SET initiation_token = gen_random_uuid(), "
+                + "initiation_lease_until = now() + interval '1 hour', version = version + 1 WHERE id = ?", v.id().value());
+        int before = challenge.initiations.get();
+
+        VerificationView result = alpha.initiate(v.id(), "+919800000421");
+
+        assertThat(result.status()).isEqualTo(VerificationStatus.REQUESTED);
+        assertThat(challenge.initiations.get()).isEqualTo(before);
+    }
+
+    @Test
+    void anExpiredLeaseFromACrashedCallerCanBeTakenOver() {
+        VerificationView v = requestedAfterOutage("+919800000422");
+        jdbc.update("UPDATE verification.verification_request SET initiation_token = gen_random_uuid(), "
+                + "initiation_lease_until = now() - interval '1 second', version = version + 1 WHERE id = ?", v.id().value());
+
+        VerificationView result = alpha.initiate(v.id(), "+919800000422");
+
+        assertThat(result.status()).isEqualTo(VerificationStatus.IN_PROGRESS);
+        assertThat(jdbc.queryForObject("SELECT initiation_token IS NULL FROM verification.verification_request "
+                + "WHERE id = ?", Boolean.class, v.id().value())).as("claim released").isTrue();
+    }
+
+    @Test
+    void initiateRacingTheCreatorDoesNotCallTheAdapterTwice() throws Exception {
+        challenge.delayMillis.set(400);
+        var req = request(MOBILE, "+919800000423");
+        int before = challenge.initiations.get();
+        java.util.concurrent.Future<VerificationView> creator = pool.submit(() -> alpha.request(req));
+        Thread.sleep(150);
+        VerificationView pending = alpha.request(req);  // idempotent replay returns the existing request
+
+        VerificationView concurrent = alpha.initiate(pending.id(), "+919800000423");
+
+        assertThat(concurrent.status()).as("creator still holds the claim").isEqualTo(VerificationStatus.REQUESTED);
+        assertThat(creator.get(30, TimeUnit.SECONDS).status()).isEqualTo(VerificationStatus.IN_PROGRESS);
+        assertThat(challenge.initiations.get() - before).isOne();
+    }
+
     @Test
     void cancelRacingACorrectResponseEndsInExactlyOneTerminalState() throws Exception {
         for (int round = 0; round < 5; round++) {

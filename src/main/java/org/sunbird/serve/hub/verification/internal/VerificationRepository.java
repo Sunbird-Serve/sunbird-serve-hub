@@ -16,22 +16,24 @@ import org.sunbird.serve.hub.verification.api.VerificationOutcome;
 import org.sunbird.serve.hub.verification.api.VerificationStatus;
 
 /**
- * Persistence of verification requests, events and evidence in the module's own schema. Plain
- * JDBC: the schema name is configurable, conditional updates express the lifecycle precisely, and
- * no JPA entity leaves the module. Must be called inside a transaction.
+ * Persistence of verification requests, events, evidence and the digest key check in the module's
+ * own schema. Plain JDBC: the schema name is configurable, conditional updates express the
+ * lifecycle precisely, and no JPA entity leaves the module. Must be called inside a transaction.
  */
 @Repository
 class VerificationRepository {
 
     private static final String COLUMNS = "id, consumer_id, idempotency_key, request_fingerprint, subject_namespace, "
             + "subject_id, verification_type, assertion_digest, digest_key_id, method, status, outcome, outcome_reason, "
-            + "challenge_digest, failed_attempts, max_attempts, provider_reference, correlation_id, version, created_at, "
-            + "updated_at, initiated_at, completed_at, ended_at, expires_at";
+            + "challenge_digest, failed_attempts, max_attempts, provider_reference, initiation_token, "
+            + "initiation_lease_until, correlation_id, version, created_at, updated_at, initiated_at, completed_at, "
+            + "ended_at, expires_at";
 
     private final JdbcClient jdbc;
     private final String requests;
     private final String events;
     private final String evidence;
+    private final String keys;
 
     VerificationRepository(JdbcClient jdbc, VerificationProperties properties) {
         this.jdbc = jdbc;
@@ -41,14 +43,15 @@ class VerificationRepository {
         this.requests = schema + ".verification_request";
         this.events = schema + ".verification_event";
         this.evidence = schema + ".verification_evidence";
+        this.keys = schema + ".verification_digest_key";
     }
 
     void insert(RequestRecord r) {
         jdbc.sql("INSERT INTO " + requests + " (id, consumer_id, idempotency_key, request_fingerprint, subject_namespace, "
                         + "subject_id, verification_type, assertion_digest, digest_key_id, method, status, failed_attempts, "
-                        + "correlation_id, version, created_at, updated_at, expires_at) VALUES (:id, :consumer, :key, "
-                        + ":fingerprint, :ns, :subject, :type, :assertion, :keyId, :method, :status, 0, :correlation, 0, "
-                        + ":created, :updated, :expires)")
+                        + "initiation_token, initiation_lease_until, correlation_id, version, created_at, updated_at, "
+                        + "expires_at) VALUES (:id, :consumer, :key, :fingerprint, :ns, :subject, :type, :assertion, "
+                        + ":keyId, :method, :status, 0, :token, :lease, :correlation, 0, :created, :updated, :expires)")
                 .param("id", r.id())
                 .param("consumer", r.consumerId())
                 .param("key", r.idempotencyKey())
@@ -60,6 +63,8 @@ class VerificationRepository {
                 .param("keyId", r.digestKeyId())
                 .param("method", r.method())
                 .param("status", r.status().name())
+                .param("token", r.initiationToken())
+                .param("lease", ts(r.initiationLeaseUntil()))
                 .param("correlation", r.correlationId())
                 .param("created", ts(r.createdAt()))
                 .param("updated", ts(r.updatedAt()))
@@ -74,9 +79,9 @@ class VerificationRepository {
     RequestRecord update(RequestRecord r) {
         int rows = jdbc.sql("UPDATE " + requests + " SET status = :status, outcome = :outcome, outcome_reason = :reason, "
                         + "challenge_digest = :challenge, failed_attempts = :failed, max_attempts = :max, "
-                        + "provider_reference = :reference, updated_at = :updated, initiated_at = :initiated, "
-                        + "completed_at = :completed, ended_at = :ended, version = version + 1 "
-                        + "WHERE id = :id AND version = :version")
+                        + "provider_reference = :reference, initiation_token = :token, initiation_lease_until = :lease, "
+                        + "updated_at = :updated, initiated_at = :initiated, completed_at = :completed, ended_at = :ended, "
+                        + "version = version + 1 WHERE id = :id AND version = :version")
                 .param("status", r.status().name())
                 .param("outcome", r.outcome() == null ? null : r.outcome().name())
                 .param("reason", r.outcomeReason())
@@ -84,6 +89,8 @@ class VerificationRepository {
                 .param("failed", r.failedAttempts())
                 .param("max", r.maxAttempts())
                 .param("reference", r.providerReference())
+                .param("token", r.initiationToken())
+                .param("lease", ts(r.initiationLeaseUntil()))
                 .param("updated", ts(r.updatedAt()))
                 .param("initiated", ts(r.initiatedAt()))
                 .param("completed", ts(r.completedAt()))
@@ -97,8 +104,8 @@ class VerificationRepository {
         return new RequestRecord(r.id(), r.consumerId(), r.idempotencyKey(), r.fingerprint(), r.subjectNamespace(),
                 r.subjectId(), r.type(), r.assertionDigest(), r.digestKeyId(), r.method(), r.status(), r.outcome(),
                 r.outcomeReason(), r.challengeDigest(), r.failedAttempts(), r.maxAttempts(), r.providerReference(),
-                r.correlationId(), r.version() + 1, r.createdAt(), r.updatedAt(), r.initiatedAt(), r.completedAt(),
-                r.endedAt(), r.expiresAt());
+                r.initiationToken(), r.initiationLeaseUntil(), r.correlationId(), r.version() + 1, r.createdAt(),
+                r.updatedAt(), r.initiatedAt(), r.completedAt(), r.endedAt(), r.expiresAt());
     }
 
     Optional<RequestRecord> find(UUID id, String consumer) {
@@ -148,6 +155,18 @@ class VerificationRepository {
                 .list();
     }
 
+    /**
+     * Registers the check value for a key ID if it is new (safe when several instances start at
+     * once) and returns the value stored for that ID.
+     */
+    String registerKeyCheck(String keyId, String check, Instant at) {
+        jdbc.sql("INSERT INTO " + keys + " (key_id, key_check, registered_at) VALUES (:id, :check, :at) "
+                        + "ON CONFLICT (key_id) DO NOTHING")
+                .param("id", keyId).param("check", check).param("at", ts(at)).update();
+        return jdbc.sql("SELECT key_check FROM " + keys + " WHERE key_id = :id")
+                .param("id", keyId).query(String.class).single();
+    }
+
     private static OffsetDateTime ts(Instant instant) {
         return instant == null ? null : instant.atOffset(ZoneOffset.UTC);
     }
@@ -175,6 +194,8 @@ class VerificationRepository {
             rs.getInt("failed_attempts"),
             (Integer) rs.getObject("max_attempts"),
             rs.getString("provider_reference"),
+            rs.getObject("initiation_token", UUID.class),
+            instant(rs, "initiation_lease_until"),
             rs.getString("correlation_id"),
             rs.getLong("version"),
             instant(rs, "created_at"),

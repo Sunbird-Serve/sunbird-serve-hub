@@ -37,6 +37,26 @@ class PersistenceIntegrityTest extends AbstractVerificationIntegrationTest {
     }
 
     @Test
+    void challengeDigestsAreBoundToTheirOwnRequest() {
+        challenge.fixedCode.set("424242");
+        VerificationView a = alpha.request(request(MOBILE, "+919800000310"));
+        VerificationView b = alpha.request(request(MOBILE, "+919800000311"));
+        String digestA = jdbc.queryForObject("SELECT challenge_digest FROM verification.verification_request WHERE id = ?",
+                String.class, a.id().value());
+        String digestB = jdbc.queryForObject("SELECT challenge_digest FROM verification.verification_request WHERE id = ?",
+                String.class, b.id().value());
+        assertThat(digestA).as("same code, different requests").isNotEqualTo(digestB);
+
+        // A digest copied onto another request is useless there: it is bound to request A's ID.
+        jdbc.update("UPDATE verification.verification_request SET challenge_digest = ?, version = version + 1 "
+                + "WHERE id = ?", digestA, b.id().value());
+        assertThat(alpha.respond(b.id(), "424242").result()).isEqualTo(
+                org.sunbird.serve.hub.verification.api.ResponseResult.Result.INCORRECT);
+        assertThat(alpha.respond(a.id(), "424242").result()).isEqualTo(
+                org.sunbird.serve.hub.verification.api.ResponseResult.Result.ACCEPTED);
+    }
+
+    @Test
     void terminalRequestsCannotBeChangedEvenDirectlyInTheDatabase() {
         VerificationView done = alpha.request(request(ORGANISATION, "NOPE-9"));
 

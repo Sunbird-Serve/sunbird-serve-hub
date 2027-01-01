@@ -36,12 +36,34 @@ class VerificationSettingsTest {
     static VerificationSettings settings(String key, List<VerificationProperties.TypeConfig> types,
             List<VerificationProperties.MethodConfig> methods, List<VerificationProperties.ConsumerConfig> consumers,
             VerificationMethodAdapter... adapters) {
+        return settings(key, Duration.ofSeconds(60), types, methods, consumers, adapters);
+    }
+
+    static VerificationSettings settings(String key, Duration lease, List<VerificationProperties.TypeConfig> types,
+            List<VerificationProperties.MethodConfig> methods, List<VerificationProperties.ConsumerConfig> consumers,
+            VerificationMethodAdapter... adapters) {
         DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
         for (int i = 0; i < adapters.length; i++) {
             beans.registerSingleton("adapter" + i, adapters[i]);
         }
-        return new VerificationSettings(new VerificationProperties("verification", key, "k1", types, methods, consumers),
+        return new VerificationSettings(
+                new VerificationProperties("verification", key, "k1", lease, types, methods, consumers),
                 beans.getBeanProvider(VerificationMethodAdapter.class));
+    }
+
+    @Test
+    void initiationLeaseIsBounded() {
+        assertStartupFails(() -> settings(KEY, Duration.ofSeconds(1), List.of(), List.of(), List.of()), "initiation-lease");
+        assertStartupFails(() -> settings(KEY, Duration.ofHours(1), List.of(), List.of(), List.of()), "initiation-lease");
+        assertThat(settings(KEY, Duration.ofSeconds(30), List.of(), List.of(), List.of()).initiationLease())
+                .isEqualTo(Duration.ofSeconds(30));
+    }
+
+    @Test
+    void noDefaultKeyExistsAndBlankKeysDoNotCount() {
+        VerificationSettings blank = settings("   ", List.of(), List.of(), List.of());
+        assertThat(blank.isConfigured()).isFalse();
+        assertThatThrownBy(blank::digests).isInstanceOf(VerificationException.class);
     }
 
     static VerificationSettings valid() {
@@ -107,7 +129,8 @@ class VerificationSettingsTest {
 
     @Test
     void digestKeyIsNeverPrinted() {
-        var props = new VerificationProperties("verification", KEY, "k1", List.of(), List.of(), List.of());
+        var props = new VerificationProperties("verification", KEY, "k1", Duration.ofSeconds(60), List.of(), List.of(),
+                List.of());
         assertThat(props.toString()).doesNotContain(KEY);
         assertThat(valid().digests().toString()).doesNotContain(KEY);
     }

@@ -33,6 +33,13 @@ class InteractiveVerificationTest extends AbstractVerificationIntegrationTest {
         assertThat(done.awaiting()).isEqualTo(Awaiting.NOTHING);
         assertThat(alpha.isVerified(done.id(), "+919800000001")).isTrue();
         assertThat(alpha.isVerified(done.id(), "+919800000002")).as("different value").isFalse();
+        // The consumer reads when, how and with what result this exact value was verified.
+        VerificationView forValue = alpha.findForAssertion(done.id(), "+919800000001").orElseThrow();
+        assertThat(forValue.outcome()).contains(VerificationOutcome.VERIFIED);
+        assertThat(forValue.completedAt()).contains(done.completedAt().orElseThrow());
+        assertThat(forValue.method()).isEqualTo(started.method());
+        assertThat(alpha.findForAssertion(done.id(), "+919800000002")).as("other value").isEmpty();
+        assertThat(beta.findForAssertion(done.id(), "+919800000001")).as("other consumer").isEmpty();
         assertThat(events(done.id())).containsExactly(
                 "CREATED:->REQUESTED:consumer:alpha",
                 "INITIATED:REQUESTED>IN_PROGRESS:consumer:alpha",

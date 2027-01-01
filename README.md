@@ -166,7 +166,28 @@ REQUESTED ──► IN_PROGRESS ──► COMPLETED (outcome) | EXPIRED | CANCEL
 - **Asynchronous** methods complete later (`refresh` asks the provider).
 - A provider outage or timeout is never an outcome: the request stays REQUESTED (retry with `initiate`) or IN_PROGRESS.
 - Exhausting the attempts of a challenge gives NOT_VERIFIED with reason `ATTEMPTS_EXHAUSTED`.
+- **NOT_VERIFIED means the process did not establish the assertion, not that the assertion is false.** A person who mistyped a code still owns the number. Consumers must not treat NOT_VERIFIED as proof of the opposite.
+- **An outcome describes one moment.** `isVerified(id, value)` says this exact value *was* verified, by the request's method, at `completedAt`. It has no validity period. How old a verification may be is the consumer's decision: `findForAssertion(id, value)` returns the outcome, method and `completedAt` for that value.
 - Expiry is applied lazily by the next operation on the request. There is no scheduler.
+- Asynchronous results are obtained by polling (`refresh`). Provider push callbacks are out of scope.
+
+**Concurrency, transactions and provider calls.**
+
+- No database transaction or row lock is held while an adapter is called. Each state change is a short transaction under a row lock. An adapter result is applied afterwards, only if the request is still in the state the call was made for.
+- **One adapter call per initiation.** A caller records an *initiation claim* (token plus lease, `serve.hub.verification.initiation-lease`, default 60 s) before calling the adapter. Concurrent `initiate` calls, and calls while the lease runs, return the current state without calling the adapter. The creator of a request holds the claim from the insert, so a request is delivered once, not once per caller.
+- A claim left by a crashed instance expires with its lease and can be taken over.
+- **Remaining ambiguity.** If an adapter call outlives the lease, for example a provider that hangs, another caller may initiate again, and the late result is discarded. If a provider times out *after* it has acted, for example it sent the SMS but the response was lost, the request stays REQUESTED and a retry delivers again. The module cannot know what an external provider did. Adapters must therefore use timeouts well below the lease, and #7 adds resend and rate limits on top.
+- Concurrent `refresh` calls may each poll the provider. Only the first result is applied, and polls are expected to be read-only.
+
+**Digest key.**
+
+- The module accepts no request without a configured key. There is no default and none is hard-coded; the key in `src/test/resources` is test-only.
+- The key must be base64 of at least 32 bytes.
+- **Consistency:** the first start records an HMAC check value per key ID in `verification_digest_key`, never the key itself. Every instance and restart must produce the same value, or startup fails. All instances must therefore share one key.
+- **Binding:** challenge digests include the request ID, so a code or digest from one request never verifies another.
+- **Key loss:** existing requests can no longer be matched. Open challenges cannot be answered, and `isVerified` and `findForAssertion` return false or empty. Stored outcomes and audit history stay readable. Consumers must request new verifications.
+- **Replacing a key:** use a new key ID (`VERIFICATION_DIGEST_KEY_ID`) as well. The same ID with a different key is refused at startup. Requests made under the old key become unmatchable, as with key loss.
+- **Rotation** (verifying old requests with the old key while issuing new ones with the new key) is not implemented. The stored key ID per request allows it to be added later.
 
 **Method selection.**
 
@@ -180,23 +201,31 @@ REQUESTED ──► IN_PROGRESS ──► COMPLETED (outcome) | EXPIRED | CANCEL
 
 - In-process consumers call `VerificationCapability.forConsumer(ConsumerId)` with a constant declared in their own code, registered in configuration together with the types it may request.
 - Every operation is scoped to that consumer. Another consumer's request is reported as not found, so request IDs and subjects are not authorisation.
+- **This scoping is not authentication.** The consumer ID is a claim made by trusted code in the same process. It separates consumers that are already trusted; it does not prove who is calling.
+- A future external service API must derive the consumer ID from the caller's authenticated service credential, for example its Keycloak client, never from a value the caller supplies.
 - No method lets a consumer set a status or an outcome.
-- There is **no HTTP endpoint**. A service API for remote consumers such as Identity (Serve Volunteering) needs service-to-service authorisation, which is not decided yet.
+- There is **no HTTP endpoint** in #22. The service API for remote consumers such as Identity (Serve Volunteering) waits for the service-to-service authorisation decision.
 
 **Privacy.**
 
 - Assertion values, challenge secrets and request fingerprints are stored only as keyed HMAC-SHA256 digests (`VERIFICATION_DIGEST_KEY`).
-- The challenge digest is dropped when a request ends.
-- Evidence is a reference (kind and ID held by the provider), never raw provider responses or documents.
+- The challenge digest is removed at every end (completed, expired, cancelled). A database constraint allows it only while IN_PROGRESS.
+- **Provider data that is stored is restricted to opaque codes and identifiers:**
+  - reason codes: `^[A-Z][A-Z0-9_]{0,63}$`;
+  - evidence and provider references: `^[A-Za-z0-9._:-]{1,128}$`.
+
+  So no spaces, free text, `@` or `+`, and no email addresses, E.164 numbers, JSON or provider messages. The database enforces the same formats. At initiation the module also refuses any reason code or reference that contains the assertion value (or its digits, for six digits or more). The request stays REQUESTED with reason `ADAPTER_CONTRACT_VIOLATION`, and nothing is stored. Poll results cannot get that check because the value is not kept; they rely on the formats and the adapter contract.
 - Logs and audit events contain IDs, types, methods, statuses, outcomes and reason codes only.
+- **History is append-only.** Requests, audit events and evidence are never deleted or edited. Controlled retention and deletion will be decided and implemented separately.
 
 **Persistence.** The tables are in schema `verification` (migration `V2`):
 
 - `verification_request`: one row per request, with lifecycle columns, optimistic `version` and `UNIQUE (consumer_id, idempotency_key)`.
 - `verification_event`: append-only audit with actor and time.
 - `verification_evidence`: append-only references.
+- `verification_digest_key`: one immutable HMAC check value per digest key ID.
 
-CHECK constraints tie status, outcome and timestamps together. Triggers forbid changing terminal rows, going back to REQUESTED, changing identifying columns, updating without a version increment, and deleting or editing audit and evidence rows. There are no foreign keys to other schemas.
+CHECK constraints tie status, outcome and timestamps together, allow the challenge digest only while IN_PROGRESS and the initiation claim only while REQUESTED, and restrict stored provider data to the formats above. Triggers forbid changing terminal rows, going back to REQUESTED, changing identifying columns, updating without a version increment, and deleting or editing audit and evidence rows. There are no foreign keys to other schemas.
 
 **Configuration** (`serve.hub.verification.*`). This release ships with nothing configured, so the module is inert and refuses every request. Example format:
 
@@ -204,6 +233,7 @@ CHECK constraints tie status, outcome and timestamps together. Triggers forbid c
 serve.hub.verification:
   digest-key: ${VERIFICATION_DIGEST_KEY}     # base64, at least 32 bytes; required once anything is configured
   digest-key-id: k1
+  initiation-lease: 60s                      # adapter calls must time out well within this
   types:
     - type: MOBILE_OWNERSHIP
       methods: [SMS_OTP]                     # order of preference

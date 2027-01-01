@@ -82,8 +82,8 @@ class ModuleMigrationsTest {
         assertThat(query(ds, "SELECT table_schema || '.' || table_name FROM information_schema.tables "
                 + "WHERE table_schema IN ('public','organisation','verification') ORDER BY 1"))
                 .containsExactly("organisation.flyway_schema_history", "verification.flyway_schema_history",
-                        "verification.verification_event", "verification.verification_evidence",
-                        "verification.verification_request");
+                        "verification.verification_digest_key", "verification.verification_event",
+                        "verification.verification_evidence", "verification.verification_request");
         // No foreign key from Verification points outside its own schema.
         assertThat(query(ds, "SELECT ccu.table_schema FROM information_schema.table_constraints tc "
                 + "JOIN information_schema.constraint_column_usage ccu ON tc.constraint_name = ccu.constraint_name "

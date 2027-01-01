@@ -47,6 +47,8 @@ public abstract class AbstractVerificationIntegrationTest extends AbstractIntegr
     @BeforeEach
     void resetAdapters() {
         challenge.providerDown.set(false);
+        challenge.delayMillis.set(0);
+        challenge.fixedCode.set(null);
         lookup.failWith.set(null);
         lookup.unavailable.set(false);
         async.providerDown.set(false);

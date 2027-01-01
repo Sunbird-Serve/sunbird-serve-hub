@@ -20,6 +20,11 @@ class ExpiryAndCancellationTest extends AbstractVerificationIntegrationTest {
                 + "version = version + 1 WHERE id = ?", id.value());
     }
 
+    private String challengeDigestOf(VerificationId id) {
+        return jdbc.queryForObject("SELECT challenge_digest FROM verification.verification_request WHERE id = ?",
+                String.class, id.value());
+    }
+
     @Test
     void expiryIsSetFromTheMethodTtl() {
         VerificationView v = alpha.request(request(MOBILE, "+919800000100"));
@@ -36,6 +41,7 @@ class ExpiryAndCancellationTest extends AbstractVerificationIntegrationTest {
         assertThat(result.result()).isEqualTo(Result.NOT_ACCEPTING_RESPONSES);
         assertThat(result.verification().status()).isEqualTo(VerificationStatus.EXPIRED);
         assertThat(result.verification().outcome()).isEmpty();
+        assertThat(challengeDigestOf(started.id())).as("challenge digest removed on expiry").isNull();
         assertThat(events(started.id())).last().isEqualTo("EXPIRED:IN_PROGRESS>EXPIRED:system");
     }
 
@@ -55,6 +61,7 @@ class ExpiryAndCancellationTest extends AbstractVerificationIntegrationTest {
         VerificationView cancelled = alpha.cancel(started.id());
         assertThat(cancelled.status()).isEqualTo(VerificationStatus.CANCELLED);
         assertThat(cancelled.outcome()).isEmpty();
+        assertThat(challengeDigestOf(started.id())).as("challenge digest removed on cancellation").isNull();
         assertThat(alpha.cancel(started.id()).status()).isEqualTo(VerificationStatus.CANCELLED);
         assertThat(alpha.respond(started.id(), challenge.deliveredCode(started.id())).result())
                 .isEqualTo(Result.NOT_ACCEPTING_RESPONSES);

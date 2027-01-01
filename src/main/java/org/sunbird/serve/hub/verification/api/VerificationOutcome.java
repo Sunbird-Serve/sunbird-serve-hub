@@ -11,7 +11,12 @@ package org.sunbird.serve.hub.verification.api;
 public enum VerificationOutcome {
     /** The assertion was verified by the method. */
     VERIFIED,
-    /** The method was carried out and the assertion was not verified (for example challenge failed). */
+    /**
+     * The method was carried out to its end and did not establish the assertion, for example the
+     * challenge attempts were exhausted ({@code ATTEMPTS_EXHAUSTED}) or a registry had no match.
+     * It means "not verified by this process", <b>not</b> "the assertion is false": a person who
+     * mistyped a code still owns the number. Consumers must not treat it as proof of the opposite.
+     */
     NOT_VERIFIED,
     /** The method finished but could not establish the assertion either way. */
     INCONCLUSIVE

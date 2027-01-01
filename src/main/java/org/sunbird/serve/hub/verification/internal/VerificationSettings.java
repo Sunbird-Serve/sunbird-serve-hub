@@ -36,11 +36,19 @@ class VerificationSettings {
     record MethodSettings(VerificationMethod method, Duration ttl, int maxAttempts, VerificationMethodAdapter adapter) {
     }
 
+    private static final Duration MIN_LEASE = Duration.ofSeconds(5);
+    private static final Duration MAX_LEASE = Duration.ofMinutes(30);
+
     private final Digests digests;
     private final Map<VerificationType, List<MethodSettings>> methodsByType;
     private final Map<ConsumerId, Set<VerificationType>> consumers;
+    private final Duration initiationLease;
 
     VerificationSettings(VerificationProperties props, ObjectProvider<VerificationMethodAdapter> adapterBeans) {
+        if (props.initiationLease().compareTo(MIN_LEASE) < 0 || props.initiationLease().compareTo(MAX_LEASE) > 0) {
+            throw fail("initiation-lease must be between " + MIN_LEASE + " and " + MAX_LEASE);
+        }
+        this.initiationLease = props.initiationLease();
         Map<VerificationMethod, VerificationMethodAdapter> adapters = new LinkedHashMap<>();
         adapterBeans.orderedStream().forEach(adapter -> {
             if (adapters.putIfAbsent(adapter.method(), adapter) != null) {
@@ -131,6 +139,10 @@ class VerificationSettings {
 
     boolean isConfigured() {
         return digests != null;
+    }
+
+    Duration initiationLease() {
+        return initiationLease;
     }
 
     Digests digests() {
