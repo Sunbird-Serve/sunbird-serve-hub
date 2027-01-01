@@ -77,6 +77,19 @@ class ModuleBoundaryRulesDetectViolationsTest {
     }
 
     @Test
+    void businessModuleImplementingAVerificationMethodIsReported() {
+        assertThatThrownBy(() -> ModuleBoundaryRules.verificationSpiIsNotUsedOutsideTheModule(VIOLATING)
+                .check(violating))
+                .hasMessageContaining("OrganisationMethodAdapter");
+    }
+
+    @Test
+    void verificationDependingOnIdentityIsReported() {
+        assertThatThrownBy(() -> ModuleBoundaryRules.verificationIndependentOfServeDomains(VIOLATING).check(violating))
+                .hasMessageContaining("IdentityDirectory");
+    }
+
+    @Test
     void organisationUsingVerificationApiIsPermitted() {
         assertThat(compliant.stream().anyMatch(c -> c.getName().endsWith("compliant.organisation.internal.OrganisationImpl")
                 && c.getDirectDependenciesFromSelf().stream()

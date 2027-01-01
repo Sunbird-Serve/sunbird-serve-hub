@@ -62,6 +62,7 @@ Serve Hub keeps workflow state (Agency applications, membership requests, role a
 - [ADR #74: Identity mapping, registration and contact verification approach](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/74)
 - [ADR #75: Agency, Agency Application, Membership and role model](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/75)
 - [ADR #104: Modular Serve Hub, pluggable Identity and reusable Verification](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/104). Amends parts of ADR #73, #74 and #75. Where they differ, #104 applies.
+- [ADR #115: Generic Verification: model, lifecycle, method selection and evidence](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/115). **Proposed**, pending Solution Architect acceptance. Refines the Verification parts of ADR #104 and is implemented by Hub #22.
 
 ## Modular architecture
 
@@ -75,12 +76,13 @@ Serve Hub is one Spring Boot application with one deployment, one Docker image a
 | Verification | `org.sunbird.serve.hub.verification` | Generic verification and its provider adapters, requests, evidence and outcomes. Schema `verification`. |
 | Shared technical infrastructure | `common`, `security`, `registry`, `database` | Error format and correlation IDs, Keycloak token validation, Serve RC client, module migration support. No business logic. |
 
-Each module has two kinds of package:
+Each module has these kinds of package:
 
 - `api`: the public capability interfaces. The only package other modules may use.
 - `internal`: services, repositories, entities, configuration and adapters. Private to the module.
+- `spi` (Verification only): the method adapter contract. Used only inside Verification, so that no business module can implement a method or report an outcome itself.
 
-Neither module exposes a capability yet. A capability interface is added together with the first feature that another module needs it for, rather than in advance. `package-info.java` in each `api` package states what the module will expose.
+Verification exposes its capability (see [Verification module](#verification-module)). Organisation Management exposes none yet: a capability interface is added together with the first feature that another module needs it for, rather than in advance.
 
 ### Dependency rules
 
@@ -88,7 +90,10 @@ Neither module exposes a capability yet. A capability interface is added togethe
 |---|---|---|
 | Organisation Management | `verification.api` | Yes |
 | Organisation Management | `verification.internal` (including repositories and tables) | **No** |
+| Anything outside Verification | `verification.spi` (method adapters) | **No** |
+| `verification.api` | `verification.spi` | **No** |
 | Verification | anything in `organisation` | **No** |
+| Verification | Identity, Volunteering, Need, Fulfil or Agency packages | **No** |
 | Any module | another module's `internal` package | **No** |
 | `api` package | any `internal` package | **No** |
 | Shared infrastructure (`common`, `security`, `registry`, `database`) | any business module | **No** |
@@ -137,6 +142,89 @@ Once an environment has started with a given `serve.hub.<module>.schema`, that v
 
 Each module reads only its own namespace: `serve.hub.organisation.*` and `serve.hub.verification.*` (today only `schema`, defaulting to the module name). Shared settings keep their existing names (`serve.hub.security.*`, `serve.hub.registry.*`, `DB_*`, `KEYCLOAK_*`, `REGISTRY_*`).
 
+### Verification module
+
+Decisions are recorded in [ADR #115](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/115) (proposed). In short, **Verification establishes facts; the consuming module decides what to do with them.** Verification never registers or activates Users, provisions Keycloak accounts, creates or activates Agencies, approves volunteers, assigns roles or memberships, attests anyone, issues credentials, or changes canonical User or Agency records.
+
+**Model.**
+
+- A *verification request* asks to establish one *assertion* (the exact value, for example a mobile number) of a *verification type* (what, for example `MOBILE_OWNERSHIP`) about an opaque, namespaced *subject* (`SubjectRef`, for example `registration` / `reg-123`).
+- The subject can be something without a registry record yet, such as a registration or an Agency Application. There are no `userId`, `agencyId` or `volunteerId` fields.
+- A *method* (how) is selected by configuration and performed by a *method adapter* (`spi`).
+- A completed request has an *outcome*: `VERIFIED`, `NOT_VERIFIED` or `INCONCLUSIVE`, bound to the exact assertion, the method, the completion time and any *evidence references*.
+
+**Lifecycle.**
+
+```
+REQUESTED ──► IN_PROGRESS ──► COMPLETED (outcome) | EXPIRED | CANCELLED
+    └───────────────────────► COMPLETED | EXPIRED | CANCELLED
+```
+
+- Status and outcome are separate. COMPLETED, EXPIRED and CANCELLED are terminal and can never change: the application enforces this, and so does a database trigger.
+- **Interactive** methods issue a challenge (`respond`, attempts limited per method).
+- **Non-interactive** methods complete on initiation.
+- **Asynchronous** methods complete later (`refresh` asks the provider).
+- A provider outage or timeout is never an outcome: the request stays REQUESTED (retry with `initiate`) or IN_PROGRESS.
+- Exhausting the attempts of a challenge gives NOT_VERIFIED with reason `ATTEMPTS_EXHAUSTED`.
+- Expiry is applied lazily by the next operation on the request. There is no scheduler.
+
+**Method selection.**
+
+- Each configured type lists its methods in order of preference. The first method the consumer accepts is used.
+- A consumer may restrict acceptable methods (`acceptableMethods`).
+- An unconfigured type is rejected (`UNSUPPORTED_TYPE`). No acceptable method is also rejected (`NO_ACCEPTABLE_METHOD`).
+- There is no fallback to another method, including when a provider is down.
+- There is no assurance-level taxonomy yet. When concrete requirements exist, a level can be configured per method and a consumer can ask for a minimum level; selection then filters on it in the same deterministic way.
+
+**Consumers and security.**
+
+- In-process consumers call `VerificationCapability.forConsumer(ConsumerId)` with a constant declared in their own code, registered in configuration together with the types it may request.
+- Every operation is scoped to that consumer. Another consumer's request is reported as not found, so request IDs and subjects are not authorisation.
+- No method lets a consumer set a status or an outcome.
+- There is **no HTTP endpoint**. A service API for remote consumers such as Identity (Serve Volunteering) needs service-to-service authorisation, which is not decided yet.
+
+**Privacy.**
+
+- Assertion values, challenge secrets and request fingerprints are stored only as keyed HMAC-SHA256 digests (`VERIFICATION_DIGEST_KEY`).
+- The challenge digest is dropped when a request ends.
+- Evidence is a reference (kind and ID held by the provider), never raw provider responses or documents.
+- Logs and audit events contain IDs, types, methods, statuses, outcomes and reason codes only.
+
+**Persistence.** The tables are in schema `verification` (migration `V2`):
+
+- `verification_request`: one row per request, with lifecycle columns, optimistic `version` and `UNIQUE (consumer_id, idempotency_key)`.
+- `verification_event`: append-only audit with actor and time.
+- `verification_evidence`: append-only references.
+
+CHECK constraints tie status, outcome and timestamps together. Triggers forbid changing terminal rows, going back to REQUESTED, changing identifying columns, updating without a version increment, and deleting or editing audit and evidence rows. There are no foreign keys to other schemas.
+
+**Configuration** (`serve.hub.verification.*`). This release ships with nothing configured, so the module is inert and refuses every request. Example format:
+
+```yaml
+serve.hub.verification:
+  digest-key: ${VERIFICATION_DIGEST_KEY}     # base64, at least 32 bytes; required once anything is configured
+  digest-key-id: k1
+  types:
+    - type: MOBILE_OWNERSHIP
+      methods: [SMS_OTP]                     # order of preference
+  methods:
+    - method: SMS_OTP
+      ttl: 10m
+      max-attempts: 5
+  consumers:
+    - id: organisation
+      types: [ORGANISATION_REGISTRATION]
+```
+
+Startup fails if:
+
+- a type uses a method without an adapter, or without a `methods` entry, or the adapter does not support the type;
+- a consumer is permitted an unconfigured type;
+- anything is duplicated;
+- the key is missing or too short while anything is configured.
+
+**Adding a method.** Implement `VerificationMethodAdapter` as a Spring bean inside the Verification module, add it to `AdapterContractTest`, and configure it. The module itself does not change. Real providers (SMS, email, registries) arrive with Hub #7 and later issues.
+
 ### Future independent packaging and adoption
 
 The boundaries are designed so a module can later be packaged on its own, for example as a Gradle submodule, or adopted in a deployment without the other. Today that is a design intent, not a delivered feature. What already supports it: no dependency from Verification to Organisation, a single `api` surface per module, a self-contained schema and migration folder per module, and a module-scoped configuration namespace. Verification in particular is meant to be reusable by Identity (Serve Volunteering) and other consumers. Alternative hosting of Identity, or an external Identity system, is an architectural objective of ADR #104 and is not implemented.
@@ -149,7 +237,7 @@ A third module is planned for external system integration, integration with othe
 
 ### Status
 
-The service foundation (application skeleton, PostgreSQL with Flyway, Keycloak token validation, a Serve RC client, build, container and CI) and the modular structure (Organisation Management and Verification modules, boundary tests, per-module schemas) are in place. No business capability (Agencies, applications, memberships, roles, verification workflows) is implemented yet. Those follow in later issues.
+The service foundation (application skeleton, PostgreSQL with Flyway, Keycloak token validation, a Serve RC client, build, container and CI) the modular structure (Organisation Management and Verification modules, boundary tests, per-module schemas) and the generic Verification foundation (model, lifecycle, persistence and adapter contract, Hub #22) are in place. No real verification method or provider is configured, and no business capability (Agencies, applications, memberships, roles, contact verification) is implemented yet. Those follow in later issues, starting with Hub #7.
 
 ### Technology stack
 
@@ -181,8 +269,15 @@ org.sunbird.serve.hub
 │   ├── api       public capability interfaces (none yet)
 │   └── internal  OrganisationModuleConfig, OrganisationProperties (private)
 └── verification  Verification module
-    ├── api       public capability interfaces (none yet)
-    └── internal  VerificationModuleConfig, VerificationProperties (private)
+    ├── api       VerificationCapability, ConsumerVerifications, VerificationRequest,
+    │             VerificationView, ResponseResult, SubjectRef, ConsumerId, VerificationId,
+    │             VerificationType, VerificationMethod, VerificationStatus, VerificationOutcome,
+    │             Awaiting, EvidenceReference, VerificationException
+    ├── spi       VerificationMethodAdapter, InitiationContext, PollContext, InitiationResult,
+    │             PollResult, Completed, ChallengeIssued, Pending, Unavailable
+    └── internal  VerificationService, VerificationSettings, VerificationRepository,
+                  RequestRecord, Lifecycle, Digests, VerificationModuleConfig,
+                  VerificationProperties (private)
 ```
 
 ```
@@ -236,6 +331,8 @@ The service listens on `http://localhost:9080/api/v1/serve-hub`. Flyway runs at 
 | `REGISTRY_AUTH_MODE` | none | **Required.** `BEARER`, or `UNAUTHENTICATED` as an explicit choice. A missing, empty or unknown value fails startup. |
 | `REGISTRY_AUTH_TOKEN` | empty | Required when mode is `BEARER` (no whitespace). Must be empty when mode is `UNAUTHENTICATED`; a token with that mode fails startup. |
 | `SPRINGDOC_ENABLED` | `false` | Set `true` for local development only, to serve `/v3/api-docs` and Swagger UI. When `false` these paths are not served and are not public. |
+| `VERIFICATION_DIGEST_KEY` | empty | Secret. Base64, at least 32 bytes. Keys the HMACs that replace stored assertion values and challenge secrets. Optional while no verification type is configured (the module is then inert). Once set in an environment, do not change it: existing requests can no longer be matched. |
+| `VERIFICATION_DIGEST_KEY_ID` | `k1` | Identifier stored with each request, for future key rotation. |
 | `LOG_LEVEL_ROOT`, `LOG_LEVEL_APP` | `INFO` | Log levels. |
 | `LOGGING_STRUCTURED_FORMAT_CONSOLE` | unset (text) | The container image sets `logstash` (JSON logs). |
 
@@ -254,7 +351,8 @@ The service listens on `http://localhost:9080/api/v1/serve-hub`. Flyway runs at 
 
 | Kind | Where | What is real, what is mocked |
 |---|---|---|
-| Unit and architecture tests | `ConfigurationTest`, `CorrelationIdFilterTest`, `AuthenticatedIdentityTest`, `ModuleSchemaTest`, `Organisation/VerificationConfigurationTest`, `ModuleBoundaryTest`, `ModuleBoundaryRulesDetectViolationsTest` | No network, no database. |
+| Unit and architecture tests | `ConfigurationTest`, `CorrelationIdFilterTest`, `AuthenticatedIdentityTest`, `ModuleSchemaTest`, `Organisation/VerificationConfigurationTest`, `ModuleBoundaryTest`, `ModuleBoundaryRulesDetectViolationsTest`, `VerificationSettingsTest`, `LifecycleAndDigestsTest`, `PublicContractTest`, `AdapterContractTest` | No network, no database. |
+| Verification integration tests | `InteractiveVerificationTest`, `NonInteractiveAndAsyncVerificationTest`, `ExpiryAndCancellationTest`, `RequestRulesTest`, `PersistenceIntegrityTest`, `ConcurrencyTest`, `VerificationInertByDefaultTest` | Real application and PostgreSQL. **Verification providers are test adapters** (`verification.testadapters`); no real SMS, email or registry provider exists yet. |
 | Mocked integration tests | `ModuleMigrationsTest`, `UpgradeFromFoundationTest` (real PostgreSQL only), `ApplicationStartupTest`, `DatabaseMigrationTest`, `ReadinessTest`, `SecurityIntegrationTest`, `SwaggerEnabledIntegrationTest`, `ErrorHandlingIntegrationTest`, `RegistryClientTest` | Real application and **real PostgreSQL 16** (Testcontainers). **Keycloak is mocked**: a local server provides a JWKS and the tests sign tokens with its key. **Serve RC is mocked**: a local HTTP fake. |
 | Live tests (`@Tag("live")`) | `org.sunbird.serve.hub.live` | **Real Keycloak and real Serve RC**. Excluded from `test` and CI. Skipped unless the variables below are set. |
 

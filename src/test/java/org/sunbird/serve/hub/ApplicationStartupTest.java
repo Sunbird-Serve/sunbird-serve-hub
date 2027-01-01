@@ -46,12 +46,16 @@ class ApplicationStartupTest extends AbstractIntegrationTest {
 
     @Test
     void eachModuleOwnsItsSchemaAndMigrationHistoryOnAFreshDatabase() {
-        for (String schema : List.of("organisation", "verification")) {
-            assertThat(jdbc.queryForList("SELECT version || ':' || success FROM " + schema + ".flyway_schema_history WHERE version IS NOT NULL",
-                    String.class)).as("history of %s", schema).containsExactly("1:true");
-            assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
-                    String.class, schema)).containsExactly("flyway_schema_history");
-        }
+        assertThat(jdbc.queryForList("SELECT version || ':' || success FROM organisation.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank", String.class)).containsExactly("1:true");
+        assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
+                String.class, "organisation")).containsExactly("flyway_schema_history");
+
+        assertThat(jdbc.queryForList("SELECT version || ':' || success FROM verification.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank", String.class)).containsExactly("1:true", "2:true");
+        assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
+                String.class, "verification")).containsExactlyInAnyOrder("flyway_schema_history",
+                "verification_request", "verification_event", "verification_evidence");
     }
 
     @Test

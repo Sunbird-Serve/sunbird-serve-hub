@@ -1,13 +1,13 @@
 /**
- * Public capability interfaces of the Verification module. This is the only package other modules
- * (Organisation Management today, Serve Volunteering's Identity through Hub later) may depend on.
+ * Public capability contract of the Verification module. The only package other modules (for
+ * example Organisation Management) may depend on.
  *
- * <p>The module owns generic, domain-agnostic verification: email and mobile contact ownership,
- * identity, Agency and credential verification, provider adapters, and verification requests,
- * evidence, outcomes and lifecycle. It must not depend on Organisation Management or on any
+ * <p>Verification establishes facts about opaque, namespaced subjects: email and mobile contact
+ * ownership, identity, Agency and credential verification. The consuming module decides what to
+ * do with those facts. This module must not depend on Organisation Management or on any
  * SERVE-specific Volunteering, Need or Fulfil logic.
  *
- * <p>No capability is exposed yet. Interfaces are added together with the first capability that
- * another module needs, and must not refer to types in the module's {@code internal} packages.
+ * <p>Entry point: {@link org.sunbird.serve.hub.verification.api.VerificationCapability}. Types in
+ * this package never refer to the module's {@code internal} or {@code spi} packages.
  */
 package org.sunbird.serve.hub.verification.api;

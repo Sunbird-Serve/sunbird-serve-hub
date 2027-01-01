@@ -45,7 +45,13 @@ final class ModuleBoundaryRules {
             new NamedRule("public api packages do not expose internal types",
                     ModuleBoundaryRules::apiDoesNotExposeInternals),
             new NamedRule("repositories and entities are module internal",
-                    ModuleBoundaryRules::persistenceIsModuleInternal));
+                    ModuleBoundaryRules::persistenceIsModuleInternal),
+            new NamedRule("verification method adapters (spi) are not used outside verification",
+                    ModuleBoundaryRules::verificationSpiIsNotUsedOutsideTheModule),
+            new NamedRule("verification api does not depend on the adapter contract",
+                    ModuleBoundaryRules::verificationApiDoesNotDependOnSpi),
+            new NamedRule("verification does not depend on SERVE domain services",
+                    ModuleBoundaryRules::verificationIndependentOfServeDomains));
 
     private ModuleBoundaryRules() {
     }
@@ -130,6 +136,35 @@ final class ModuleBoundaryRules {
                 .should().resideInAnyPackage(root + ".organisation.internal..", root + ".verification.internal..")
                 .allowEmptyShould(true)
                 .because("a module owns its tables, and repositories and entities are never public");
+    }
+
+    /**
+     * Method adapters are implemented and called only inside Verification. Business modules use
+     * verification.api, so they can neither implement a method nor report an outcome directly.
+     */
+    static ArchRule verificationSpiIsNotUsedOutsideTheModule(String root) {
+        return noClasses().that().resideOutsideOfPackage(root + ".verification..")
+                .should().dependOnClassesThat().resideInAPackage(root + ".verification.spi..")
+                .because("outcomes are established only by Verification's own method adapters");
+    }
+
+    static ArchRule verificationApiDoesNotDependOnSpi(String root) {
+        return noClasses().that().resideInAPackage(root + ".verification.api..")
+                .should().dependOnClassesThat().resideInAPackage(root + ".verification.spi..")
+                .allowEmptyShould(true)
+                .because("consumers of the capability must not see the adapter contract");
+    }
+
+    /**
+     * Verification is generic and reusable. Package names are the only signal available, so this
+     * rule blocks the SERVE domains by name; code review covers the rest.
+     */
+    static ArchRule verificationIndependentOfServeDomains(String root) {
+        return noClasses().that().resideInAPackage(root + ".verification..")
+                .should().dependOnClassesThat()
+                .resideInAnyPackage("..identity..", "..volunteering..", "..volunteer..", "..need..", "..fulfil..",
+                        "..fulfilment..", "..agency..")
+                .because("Verification must not depend on Identity, Volunteering, Need, Fulfil or Agency logic");
     }
 
     private static boolean startsWithPackage(String pkg, String prefix) {

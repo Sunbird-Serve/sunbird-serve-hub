@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.FilterType;
 
 /**
  * Startup validation through the real module configuration: the Organisation and Verification
@@ -17,8 +18,11 @@ import org.springframework.context.annotation.Configuration;
  */
 class ModuleSchemaUniquenessStartupTest {
 
+    /** Only the modules' schema declarations; their services need a real database. */
     @Configuration
-    @ComponentScan(basePackages = {"org.sunbird.serve.hub.organisation", "org.sunbird.serve.hub.verification"})
+    @ComponentScan(basePackages = {"org.sunbird.serve.hub.organisation", "org.sunbird.serve.hub.verification"},
+            useDefaultFilters = false,
+            includeFilters = @ComponentScan.Filter(type = FilterType.REGEX, pattern = ".*\\.internal\\.[A-Za-z]+ModuleConfig"))
     static class Modules {
     }
 

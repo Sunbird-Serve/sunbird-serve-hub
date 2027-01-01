@@ -60,6 +60,13 @@ serve:
       schema: organisation
     verification:
       schema: verification
+      # Secret, base64, at least 32 bytes. Required only once types or consumers are configured.
+      # Without it (the default) the Verification module is inert and refuses every request.
+      digest-key: ${VERIFICATION_DIGEST_KEY:}
+      digest-key-id: ${VERIFICATION_DIGEST_KEY_ID:k1}
+      # No verification types, methods or consumers (serve.hub.verification.types / methods /
+      # consumers) are configured in this release: no real provider adapter exists yet. Hub #7 adds
+      # contact ownership verification. See the README for the configuration format.
 
 management:
   endpoints:
