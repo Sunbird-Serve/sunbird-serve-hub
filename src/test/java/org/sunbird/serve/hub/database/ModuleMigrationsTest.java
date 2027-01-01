@@ -68,21 +68,28 @@ class ModuleMigrationsTest {
 
         var results = realModules(ds).migrateAll();
 
-        assertThat(results).allSatisfy(r -> {
-            assertThat(r.success).isTrue();
-            assertThat(r.migrationsExecuted).isEqualTo(1);
-        });
+        assertThat(results).allSatisfy(r -> assertThat(r.success).isTrue());
+        assertThat(results.get(0).migrationsExecuted).as("organisation").isEqualTo(1);
+        assertThat(results.get(1).migrationsExecuted).as("verification").isEqualTo(2);
         assertThat(query(ds, "SELECT schema_name FROM information_schema.schemata "
                 + "WHERE schema_name IN ('organisation','verification') ORDER BY 1"))
                 .containsExactly("organisation", "verification");
-        for (String schema : List.of("organisation", "verification")) {
-            assertThat(query(ds, "SELECT version || ':' || success FROM " + schema + ".flyway_schema_history WHERE version IS NOT NULL"))
-                    .as("history of %s", schema).containsExactly("1:true");
-        }
-        // Nothing leaks into public, and no business tables exist.
+        assertThat(query(ds, "SELECT version || ':' || success FROM organisation.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank")).containsExactly("1:true");
+        assertThat(query(ds, "SELECT version || ':' || success FROM verification.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank")).containsExactly("1:true", "2:true");
+        // Nothing leaks into public; Organisation has no business tables; Verification has exactly its own.
         assertThat(query(ds, "SELECT table_schema || '.' || table_name FROM information_schema.tables "
                 + "WHERE table_schema IN ('public','organisation','verification') ORDER BY 1"))
-                .containsExactly("organisation.flyway_schema_history", "verification.flyway_schema_history");
+                .containsExactly("organisation.flyway_schema_history", "verification.flyway_schema_history",
+                        "verification.verification_digest_key", "verification.verification_event",
+                        "verification.verification_evidence", "verification.verification_request");
+        // No foreign key from Verification points outside its own schema.
+        assertThat(query(ds, "SELECT ccu.table_schema FROM information_schema.table_constraints tc "
+                + "JOIN information_schema.constraint_column_usage ccu ON tc.constraint_name = ccu.constraint_name "
+                + "AND tc.constraint_schema = ccu.constraint_schema "
+                + "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'verification' GROUP BY 1"))
+                .containsExactly("verification");
     }
 
     @Test
@@ -106,7 +113,8 @@ class ModuleMigrationsTest {
 
         assertThat(query(ds, "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'organisation'"))
                 .isEmpty();
-        assertThat(query(ds, "SELECT version FROM verification.flyway_schema_history WHERE version IS NOT NULL")).containsExactly("1");
+        assertThat(query(ds, "SELECT version FROM verification.flyway_schema_history WHERE version IS NOT NULL "
+                + "ORDER BY installed_rank")).containsExactly("1", "2");
     }
 
     @Test

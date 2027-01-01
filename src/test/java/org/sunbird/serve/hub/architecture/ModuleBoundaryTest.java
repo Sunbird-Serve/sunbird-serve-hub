@@ -38,8 +38,8 @@ class ModuleBoundaryTest {
     /** Guards against rules that pass only because nothing was imported. */
     @Test
     void importedClassesCoverEveryModuleAndSharedPackage() {
-        for (String pkg : new String[] {"organisation.internal", "verification.internal", "common", "security",
-                "registry", "database"}) {
+        for (String pkg : new String[] {"organisation.internal", "verification.api", "verification.spi",
+                "verification.internal", "common", "security", "registry", "database"}) {
             assertThat(hub.stream().anyMatch(c -> c.getPackageName().equals(ROOT + "." + pkg)))
                     .as("classes imported from %s.%s", ROOT, pkg).isTrue();
         }

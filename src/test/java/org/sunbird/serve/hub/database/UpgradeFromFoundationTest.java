@@ -103,10 +103,10 @@ class UpgradeFromFoundationTest {
         assertThat(rows("SELECT schema_name FROM information_schema.schemata "
                 + "WHERE schema_name IN ('organisation','verification') ORDER BY 1"))
                 .containsExactly("organisation", "verification");
-        for (String schema : List.of("organisation", "verification")) {
-            assertThat(rows("SELECT version || ':' || success FROM " + schema + ".flyway_schema_history WHERE version IS NOT NULL"))
-                    .containsExactly("1:true");
-        }
+        assertThat(rows("SELECT version || ':' || success FROM organisation.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank")).containsExactly("1:true");
+        assertThat(rows("SELECT version || ':' || success FROM verification.flyway_schema_history "
+                + "WHERE version IS NOT NULL ORDER BY installed_rank")).containsExactly("1:true", "2:true");
     }
 
     @Test
