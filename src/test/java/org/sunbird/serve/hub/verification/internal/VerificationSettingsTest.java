@@ -30,7 +30,26 @@ class VerificationSettingsTest {
     }
 
     static VerificationProperties.ConsumerConfig consumer(String id, String... types) {
-        return new VerificationProperties.ConsumerConfig(id, List.of(types));
+        return new VerificationProperties.ConsumerConfig(id, List.of(types), null);
+    }
+
+    static VerificationProperties.ConsumerConfig service(String id, String client, String... types) {
+        return new VerificationProperties.ConsumerConfig(id, List.of(types), client);
+    }
+
+    @Test
+    void servicesMapToAtMostOneConsumer() {
+        var t = List.of(type("MOBILE_OWNERSHIP", "TEST_CHALLENGE"));
+        var m = List.of(method("TEST_CHALLENGE"));
+        VerificationSettings s = settings(KEY, t, m, List.of(service("identity", "serve-volunteering", "MOBILE_OWNERSHIP"),
+                consumer("organisation", "MOBILE_OWNERSHIP")), new TestChallengeAdapter());
+        assertThat(s.consumerForService("serve-volunteering")).contains(new org.sunbird.serve.hub.verification.api
+                .ConsumerId("identity"));
+        assertThat(s.consumerForService("serve-need")).as("unmapped service").isEmpty();
+        assertThat(s.consumerForService("organisation")).as("consumer IDs are not client IDs").isEmpty();
+        assertStartupFails(() -> settings(KEY, t, m, List.of(service("identity", "serve-volunteering", "MOBILE_OWNERSHIP"),
+                service("other", "serve-volunteering", "MOBILE_OWNERSHIP")), new TestChallengeAdapter()),
+                "mapped to more than one consumer");
     }
 
     static VerificationSettings settings(String key, List<VerificationProperties.TypeConfig> types,

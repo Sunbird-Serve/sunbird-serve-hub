@@ -41,6 +41,11 @@ serve:
         audience: ${KEYCLOAK_AUDIENCE:}
         jwks-connect-timeout: ${KEYCLOAK_JWKS_CONNECT_TIMEOUT:5s}
         jwks-read-timeout: ${KEYCLOAK_JWKS_READ_TIMEOUT:5s}
+        # Tolerance for token expiry and not-before. 0 to 5 minutes.
+        clock-skew: ${KEYCLOAK_CLOCK_SKEW:60s}
+        # Keycloak client whose client roles are Serve Hub permissions for calling services.
+        # Optional: defaults to KEYCLOAK_AUDIENCE, the Hub's own client ID.
+        permissions-client-id: ${KEYCLOAK_PERMISSIONS_CLIENT_ID:}
     registry:
       # Serve RC base URL, ending at the API version, as used by other SERVE services.
       base-url: ${REGISTRY_BASE_URL:http://localhost:8081/api/v1/}

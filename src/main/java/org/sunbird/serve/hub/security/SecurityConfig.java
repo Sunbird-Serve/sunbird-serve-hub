@@ -18,6 +18,8 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
+import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -30,6 +32,11 @@ import org.springframework.web.client.RestTemplate;
  * other management endpoint. Authenticated: everything else, including all business API paths
  * added later. Request matchers are relative to the servlet context path
  * ({@code /api/v1/serve-hub}).
+ *
+ * <p>User tokens and service (client-credentials) tokens pass the same validation: signature,
+ * issuer, expiry, audience, {@code typ} and subject. Service-only operations additionally require
+ * {@link ServiceAccess#requirePermission}, which accepts only service tokens carrying the Hub
+ * client role the operation names.
  */
 @Configuration
 @EnableWebSecurity
@@ -83,8 +90,12 @@ public class SecurityConfig {
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
                 .restOperations(jwksClient)
                 .build();
+        // Same validators as JwtValidators.createDefaultWithIssuer, with a configurable clock skew
+        // (default 60 seconds, as before).
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(List.of(
-                JwtValidators.createDefaultWithIssuer(props.issuerUri()),
+                JwtValidators.createDefaultWithValidators(List.of(
+                        new JwtTimestampValidator(props.clockSkew()),
+                        new JwtIssuerValidator(props.issuerUri()))),
                 new AudienceValidator(props.audience()),
                 accessTokenOnly(),
                 subjectRequired())));
