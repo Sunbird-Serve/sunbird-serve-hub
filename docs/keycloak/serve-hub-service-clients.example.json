@@ -1,0 +1,50 @@
+{
+  "roles": {
+    "client": {
+      "serve-hub": [
+        {
+          "name": "verification-consumer",
+          "description": "A service may use the Serve Hub Verification capability in its own name. Assign to service accounts only."
+        }
+      ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "serve-hub",
+      "name": "Serve Hub",
+      "description": "Serve Hub's own client: token audience and holder of Hub permissions (client roles). No login flows.",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "serve-volunteering",
+      "name": "Serve Volunteering (service identity)",
+      "description": "Confidential client-credentials client. Serve Volunteering (Identity module) calls Serve Hub in its own name.",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-serve-volunteering",
+      "enabled": true,
+      "serviceAccountClientId": "serve-volunteering",
+      "clientRoles": {
+        "serve-hub": ["verification-consumer"]
+      }
+    }
+  ]
+}

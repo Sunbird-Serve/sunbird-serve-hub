@@ -35,7 +35,8 @@ class LiveKeycloakTest {
         String audience = env("LIVE_KEYCLOAK_AUDIENCE");
         String token = env("LIVE_KEYCLOAK_ACCESS_TOKEN");
 
-        JwtProperties props = new JwtProperties(issuer, null, audience, Duration.ofSeconds(5), Duration.ofSeconds(5));
+        JwtProperties props = new JwtProperties(issuer, null, audience, Duration.ofSeconds(5), Duration.ofSeconds(5),
+                Duration.ofSeconds(60), null, "client_id");
         Jwt jwt = new SecurityConfig().jwtDecoder(props, new RestTemplateBuilder()).decode(token);
 
         AuthenticatedIdentity identity = AuthenticatedIdentity.from(jwt);

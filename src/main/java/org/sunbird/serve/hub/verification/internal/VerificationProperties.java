@@ -62,8 +62,16 @@ record VerificationProperties(
             @Min(1) @Max(20) @DefaultValue("5") int maxAttempts) {
     }
 
-    /** A registered consumer and the verification types it may request. */
-    record ConsumerConfig(@NotBlank String id, @NotEmpty List<@NotBlank String> types) {
+    /**
+     * A registered consumer and the verification types it may request.
+     *
+     * @param serviceClientId Keycloak client ID of the remote service that acts as this consumer,
+     *                        for example {@code serve-volunteering}. Optional: only remote consumers
+     *                        have one. A service is mapped to at most one consumer, and the mapping
+     *                        is the only way a service token becomes a consumer identity
+     */
+    record ConsumerConfig(@NotBlank String id, @NotEmpty List<@NotBlank String> types,
+            @Pattern(regexp = "^[A-Za-z0-9._:-]{1,255}$") String serviceClientId) {
     }
 
     @Override

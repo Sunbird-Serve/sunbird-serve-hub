@@ -43,6 +43,9 @@ dependencies {
 	testImplementation 'org.testcontainers:junit-jupiter'
 	testImplementation 'org.testcontainers:postgresql'
 	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
+	// Reference client-credentials caller for the Keycloak tests (token acquisition, caching and
+	// renewal, as calling services are expected to do it). Not used by the Hub at runtime.
+	testImplementation 'org.springframework.security:spring-security-oauth2-client'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
 	// Test-only transitive of Testcontainers; pinned for security fixes.

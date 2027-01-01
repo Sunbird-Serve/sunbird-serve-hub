@@ -1,0 +1,199 @@
+{
+  "realm": "serve-test",
+  "enabled": true,
+  "accessTokenLifespan": 300,
+  "sslRequired": "none",
+  "roles": {
+    "realm": [
+      { "name": "sAdmin", "description": "Realm role: must never grant Hub service permissions" }
+    ],
+    "client": {
+      "serve-hub": [
+        { "name": "verification-consumer", "description": "May use the Serve Hub Verification capability as a service" }
+      ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "serve-hub",
+      "name": "Serve Hub (resource server)",
+      "description": "The Hub's own client. Holds the Hub permissions as client roles. No login flows.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-serve-hub-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "serve-volunteering",
+      "name": "Serve Volunteering (service identity)",
+      "description": "Confidential client-credentials client. Service account holds serve-hub/verification-consumer.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-volunteering-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    },
+    {
+      "clientId": "serve-volunteering-short",
+      "name": "Short-lived token client (tests only)",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-short-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "attributes": { "access.token.lifespan": "3" }
+    },
+    {
+      "clientId": "serve-need",
+      "name": "Another service: Hub audience but no Hub permission",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-need-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "serve-hub-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "serve-hub",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "serve-fulfill",
+      "name": "Another service: Hub permission but not mapped to a Verification consumer",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-fulfill-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    },
+    {
+      "clientId": "serve-reporting",
+      "name": "A service that is not an audience of the Hub",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-reporting-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    },
+    {
+      "clientId": "serve-ui-test",
+      "name": "Public user client (tests only; password grant for test users)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "serve-hub-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "serve-hub",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "serve-ui-forged-client-id",
+      "name": "Misconfiguration test: a user client that emits a client_id claim equal to its azp",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        { "name": "serve-hub-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "serve-hub", "id.token.claim": "false", "access.token.claim": "true" } },
+        { "name": "forged-client-id", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "client_id", "claim.value": "serve-ui-forged-client-id", "jsonType.label": "String",
+                      "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false" } }
+      ]
+    },
+    {
+      "clientId": "serve-ui-forged-everything",
+      "name": "Misconfiguration test: a user client that emits client_id and a service-account preferred_username",
+      "description": "No 'profile' scope, so the hardcoded preferred_username is the only one (mapper order is not fixed).",
+      "defaultClientScopes": ["basic", "roles", "acr", "web-origins"],
+      "optionalClientScopes": [],
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        { "name": "serve-hub-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "serve-hub", "id.token.claim": "false", "access.token.claim": "true" } },
+        { "name": "forged-client-id", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "client_id", "claim.value": "serve-ui-forged-everything", "jsonType.label": "String",
+                      "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false" } },
+        { "name": "forged-username", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "preferred_username", "claim.value": "service-account-serve-ui-forged-everything",
+                      "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false",
+                      "userinfo.token.claim": "false" } }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-serve-volunteering",
+      "enabled": true,
+      "serviceAccountClientId": "serve-volunteering",
+      "clientRoles": { "serve-hub": ["verification-consumer"] }
+    },
+    {
+      "username": "service-account-serve-volunteering-short",
+      "enabled": true,
+      "serviceAccountClientId": "serve-volunteering-short",
+      "clientRoles": { "serve-hub": ["verification-consumer"] }
+    },
+    {
+      "username": "service-account-serve-need",
+      "enabled": true,
+      "serviceAccountClientId": "serve-need",
+      "realmRoles": ["sAdmin"]
+    },
+    {
+      "username": "service-account-serve-fulfill",
+      "enabled": true,
+      "serviceAccountClientId": "serve-fulfill",
+      "clientRoles": { "serve-hub": ["verification-consumer"] }
+    },
+    {
+      "username": "service-account-serve-reporting",
+      "enabled": true,
+      "serviceAccountClientId": "serve-reporting"
+    },
+    {
+      "username": "test.user",
+      "enabled": true,
+      "email": "test.user@example.org",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "User",
+      "credentials": [ { "type": "password", "value": "test-only-user-password", "temporary": false } ],
+      "realmRoles": ["sAdmin"],
+      "clientRoles": { "serve-hub": ["verification-consumer"] }
+    }
+  ]
+}

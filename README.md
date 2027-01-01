@@ -62,7 +62,8 @@ Serve Hub keeps workflow state (Agency applications, membership requests, role a
 - [ADR #74: Identity mapping, registration and contact verification approach](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/74)
 - [ADR #75: Agency, Agency Application, Membership and role model](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/75)
 - [ADR #104: Modular Serve Hub, pluggable Identity and reusable Verification](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/104). Amends parts of ADR #73, #74 and #75. Where they differ, #104 applies.
-- [ADR #115: Generic Verification: model, lifecycle, method selection and evidence](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/115). **Proposed**, pending Solution Architect acceptance. Refines the Verification parts of ADR #104 and is implemented by Hub #22.
+- [ADR #115: Generic Verification: model, lifecycle, method selection and evidence](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/115). **Accepted.** Refines the Verification parts of ADR #104 and is implemented by Hub #22.
+- [ADR #118: Service-to-service authentication and authorisation (Keycloak client credentials)](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/118). **Accepted.** Implemented for Serve Hub by Hub #27.
 
 ## Modular architecture
 
@@ -290,7 +291,8 @@ org.sunbird.serve.hub
 │
 ├── common        shared: ApiError, GlobalExceptionHandler, CorrelationIdFilter, OpenApiConfig
 ├── security      shared: SecurityConfig, JwtProperties, AudienceValidator,
-│                 SecurityErrorHandler, AuthenticatedIdentity, AuthContextController
+│                 SecurityErrorHandler, AuthenticatedIdentity, AuthContextController,
+│                 ServiceIdentities, AuthenticatedService, ServiceAccess (service-to-service)
 ├── registry      shared: RegistryClient, RegistryClientConfig, RegistryProperties,
 │                 RegistrySearch, RegistryException
 ├── database      shared: ModuleSchema, ModuleMigrations
@@ -355,6 +357,8 @@ The service listens on `http://localhost:9080/api/v1/serve-hub`. Flyway runs at 
 | `KEYCLOAK_AUDIENCE` | none | Required. Value that must appear in the token `aud` claim. |
 | `KEYCLOAK_JWK_SET_URI` | `<issuer>/protocol/openid-connect/certs` | Override for the signing keys endpoint (for example an internal URL). |
 | `KEYCLOAK_JWKS_CONNECT_TIMEOUT`, `KEYCLOAK_JWKS_READ_TIMEOUT` | `5s` | Timeouts when fetching signing keys. |
+| `KEYCLOAK_CLOCK_SKEW` | `60s` | Tolerance for token expiry and not-before, 0 to 5 minutes. |
+| `KEYCLOAK_PERMISSIONS_CLIENT_ID` | `KEYCLOAK_AUDIENCE` | Keycloak client whose client roles are Serve Hub permissions for calling services. Normally the Hub's own client (`serve-hub`). |
 | `REGISTRY_BASE_URL` | `http://localhost:8081/api/v1/` | Serve RC base URL, in the same form other SERVE services use. |
 | `REGISTRY_CONNECT_TIMEOUT` / `REGISTRY_READ_TIMEOUT` | `5s` / `30s` | Registry timeouts. |
 | `REGISTRY_READ_ATTEMPTS` | `2` | Total attempts for reads (1 to 3). Writes are never retried. |
@@ -382,6 +386,7 @@ The service listens on `http://localhost:9080/api/v1/serve-hub`. Flyway runs at 
 | Kind | Where | What is real, what is mocked |
 |---|---|---|
 | Unit and architecture tests | `ConfigurationTest`, `CorrelationIdFilterTest`, `AuthenticatedIdentityTest`, `ModuleSchemaTest`, `Organisation/VerificationConfigurationTest`, `ModuleBoundaryTest`, `ModuleBoundaryRulesDetectViolationsTest`, `VerificationSettingsTest`, `LifecycleAndDigestsTest`, `PublicContractTest`, `AdapterContractTest` | No network, no database. |
+| Keycloak contract tests | `KeycloakServiceAuthenticationTest`, `ClientCredentialsReferenceCallerTest` | **Real Keycloak 26** (Testcontainers) with test-only realms, clients and secrets (`src/test/resources/keycloak`), real PostgreSQL and the real Hub. Also imports `docs/keycloak/serve-hub-service-clients.example.json` unchanged and checks the tokens it produces. |
 | Verification integration tests | `InteractiveVerificationTest`, `NonInteractiveAndAsyncVerificationTest`, `ExpiryAndCancellationTest`, `RequestRulesTest`, `PersistenceIntegrityTest`, `ConcurrencyTest`, `VerificationInertByDefaultTest` | Real application and PostgreSQL. **Verification providers are test adapters** (`verification.testadapters`); no real SMS, email or registry provider exists yet. |
 | Mocked integration tests | `ModuleMigrationsTest`, `UpgradeFromFoundationTest` (real PostgreSQL only), `ApplicationStartupTest`, `DatabaseMigrationTest`, `ReadinessTest`, `SecurityIntegrationTest`, `SwaggerEnabledIntegrationTest`, `ErrorHandlingIntegrationTest`, `RegistryClientTest` | Real application and **real PostgreSQL 16** (Testcontainers). **Keycloak is mocked**: a local server provides a JWKS and the tests sign tokens with its key. **Serve RC is mocked**: a local HTTP fake. |
 | Live tests (`@Tag("live")`) | `org.sunbird.serve.hub.live` | **Real Keycloak and real Serve RC**. Excluded from `test` and CI. Skipped unless the variables below are set. |
@@ -419,13 +424,110 @@ Limitations of this decision:
 ### Security configuration
 
 - Stateless OAuth2 Resource Server. Keycloak is the only authentication mechanism; the Hub issues no tokens.
-- Each token must have a valid RS256 signature (keys from the realm JWKS), the configured issuer, a valid expiry and not-before time (60 seconds of clock skew), the configured audience, `typ=Bearer` and a subject. Anything else returns `401`. The `typ` check rejects ID and refresh tokens from the same realm, which share the issuer and signing key.
+- Each token must have a valid RS256 signature (keys from the realm JWKS), the configured issuer, a valid expiry and not-before time (60 seconds of clock skew by default, `KEYCLOAK_CLOCK_SKEW`), the configured audience, `typ=Bearer` and a subject. Anything else returns `401`. The `typ` check rejects ID and refresh tokens from the same realm, which share the issuer and signing key.
 - Deny by default. Public: `GET` on the three health paths. `/v3/api-docs/**` and `/swagger-ui/**` are public only when `SPRINGDOC_ENABLED=true`; otherwise they are not served. Everything else under the API base path requires a valid token. Every other `/actuator/**` path is denied even to authenticated callers, and only `health` is exposed.
 - The authenticated identity is `(issuer, subject)`. The subject is not assumed to be a Serve RC User `osid`, and email is not used as an identifier. Mapping tokens to SERVE Users belongs to the Identity module (ADR #104), not to Serve Hub.
 - `GET /auth/identity` returns `{"issuer": "...", "subject": "..."}` for a valid token, as a minimal check of the integration. It returns nothing else.
 - Roles, Agency membership checks and mobile OTP are not implemented.
 - The Keycloak realm must put the Hub's audience into access tokens, for example with an Audience mapper on the client scope. A realm that does not will have every token rejected with `401`.
 - Errors use one JSON format (`ApiError`: `status`, `code`, `message`, `path`, `correlationId`, `timestamp`). Responses carry `X-Correlation-Id`; a client-supplied value is accepted only if it is 8 to 64 characters of `A-Z a-z 0-9 . _ -`. Logs contain the method, path (no query string), status, duration and correlation ID. Tokens, headers, request bodies and Registry payloads are not logged.
+- Service-to-service calls are covered in the next section.
+
+### Service-to-service authentication
+
+Decisions: ADR [#118](https://github.com/Sunbird-Serve/sunbird-serve-volunteering/issues/118) (builds on ADR #104 and #115). Keycloak is the only authentication authority; Serve Hub is neither an API gateway nor a token issuer.
+
+**Two kinds of caller, same validation.**
+
+- **User tokens** (a person signed in through Serve UI or Serve App) and **service tokens** (OAuth 2.0 client credentials, a microservice acting in its own name) pass the same checks: signature, issuer, expiry, audience `serve-hub`, `typ=Bearer`, subject.
+- User behaviour is unchanged. Operations on behalf of a person keep using that person's token and the person's authorisation.
+
+**What makes a token a service token.** `ServiceIdentities` accepts a token as a service only if all of these hold:
+
+- `client_id` (the claim Keycloak adds to client-credentials tokens) is present;
+- it equals `azp`;
+- `preferred_username` is `service-account-<client id in lower case>`;
+- there is no login-session claim (`sid` or `session_state`, with any value).
+
+A person's token is never a service token, even if the person was given a Hub client role. No single claim is proof of service identity; in particular `preferred_username` alone is not. The `sid` check exists because `client_id`, `azp`-matching and `preferred_username` can all be imitated by a misconfigured user-facing client with hardcoded-claim mappers. Keycloak 26 puts `sid` in every token issued through a person's login, and a mapper can add claims but cannot remove it. The Keycloak tests cover both: real client-credentials tokens have no `sid`, and user tokens from two deliberately misconfigured clients (`serve-ui-forged-client-id`, `serve-ui-forged-everything`) are refused with `ACCESS_DENIED`.
+
+**Trusted Keycloak configuration.** The service/User distinction assumes the realm administrators keep these rules. They are part of the Hub's security boundary:
+
+- Only Keycloak's client-credentials grant puts `client_id` in a token. No protocol mapper, client scope or user-profile attribute mapper may emit `client_id`, `azp`, `preferred_username`, `sid` or `session_state`, and no mapper may target `resource_access`.
+- Users cannot edit their own username (`editUsernameAllowed=false`, the current setting), and no user is created with a `service-account-` username. That prefix is reserved for Keycloak service accounts.
+- Editable user-profile attributes are never mapped into access tokens under the claim names above. Attributes mapped today (agencyId, agencyType, email) use other claim names and do not affect this check.
+- User-facing clients with the `serve-hub` audience keep normal login sessions. Do not enable lightweight access tokens or other options that drop `sid` on them.
+- `serve-hub` client roles are assigned only to service accounts, never to users or groups.
+- Calling-service clients have only the service-accounts flow enabled.
+
+**Permissions** are client roles of the Hub's own Keycloak client (`resource_access.serve-hub.roles`). Realm roles, and roles of other clients, never grant Hub permissions.
+
+| Permission (client role on `serve-hub`) | Allows | Required by |
+|---|---|---|
+| `verification-consumer` | Using the Verification capability as a service | `ServiceConsumers` (Verification service API, Hub #7) |
+
+Service-only operations call `ServiceAccess.requirePermission(authentication, permission)`. It returns the `AuthenticatedService` (issuer, client ID, subject, permissions), or returns `403` for a user or for a service without the role.
+
+**Phase 1 permission model.** One role, `verification-consumer`, covers every Verification operation (`request`, `initiate`, `respond`, `refresh`, `cancel`, `find`, `findForAssertion`, `isVerified`). This is safe because the role alone grants no data access: every operation goes through `ConsumerVerifications`, which is bound to the caller's single mapped consumer and scopes every lookup by `consumer_id`. A service can only see and act on requests its own consumer created, and only for that consumer's configured types; other consumers' requests are reported as not found. Operation-specific roles (for example read-only) can be added later as further `serve-hub` client roles, without changing consumer isolation.
+
+**Verification consumer identity.**
+
+- The **logical consumer ID** (for example `identity`, the Identity module) is independent of the **hosting service client** (for example `serve-volunteering`, which hosts Identity today). Configuration links them:
+
+  ```properties
+  serve.hub.verification.consumers[0].id=identity
+  serve.hub.verification.consumers[0].types[0]=MOBILE_OWNERSHIP
+  serve.hub.verification.consumers[0].service-client-id=serve-volunteering
+  ```
+- Verification records store the logical consumer ID (`verification_request.consumer_id`), never the client ID. If Identity moves to another service, only `service-client-id` changes. If it moves into the Hub, `service-client-id` is removed and the module uses `forConsumer(new ConsumerId("identity"))`. Either way the consumer ID and its existing verification history stay the same. The Keycloak tests show a request created through `serve-volunteering` is visible to the in-process `identity` consumer and to no other consumer.
+- The consumer of a remote service is derived **only** from its authenticated client ID. `ServiceConsumers.forAuthenticatedService(authentication)` takes nothing but the authentication, so no parameter, header or body field can name or override the consumer.
+- Each service client maps to at most one consumer (startup fails otherwise). There is no multi-consumer routing.
+- A service needs all of the following:
+  - a valid service token;
+  - the `verification-consumer` role;
+  - a configured consumer mapping.
+
+  It then gets only that consumer's permitted verification types.
+- **No Verification REST endpoint exists yet** (Hub #7).
+
+**Keycloak configuration** (reference: [`docs/keycloak/serve-hub-service-clients.example.json`](docs/keycloak/serve-hub-service-clients.example.json), a partial-import file with no secrets; the Keycloak tests import it unchanged):
+
+1. Client `serve-hub`: confidential, all login flows off, no service account. It is the token audience and holds the Hub's client roles, starting with `verification-consumer`.
+2. One confidential client per calling service, for example `serve-volunteering`, with only the service-accounts flow enabled, no user login flows, and its own secret.
+3. Assign `serve-hub` → `verification-consumer` to that client's **service account**, never to users.
+4. Keycloak adds `serve-hub` to the token's `aud` automatically, because the token contains a `serve-hub` client role. An explicit Audience mapper is not needed.
+5. Keep service token lifespans short (the reference uses 300 s).
+
+Resulting service token (abridged):
+
+```json
+{
+  "iss": "https://<keycloak>/realms/<realm>",
+  "aud": "serve-hub",
+  "typ": "Bearer",
+  "azp": "serve-volunteering",
+  "client_id": "serve-volunteering",
+  "preferred_username": "service-account-serve-volunteering",
+  "sub": "<service account id>",
+  "resource_access": { "serve-hub": { "roles": ["verification-consumer"] } },
+  "exp": 1767000300, "iat": 1767000000
+}
+```
+
+**Token acquisition, caching and renewal in the calling service** (for Serve Volunteering in #111; not Hub code):
+
+- Use Spring Security's OAuth2 client: a `ClientRegistration` with `authorization-grant-type: client_credentials` and the realm token endpoint, and an `AuthorizedClientServiceOAuth2AuthorizedClientManager` with the client-credentials provider. Attach the token with `ServletOAuth2AuthorizedClientExchangeFilterFunction` or an equivalent `RestClient` interceptor.
+- The manager caches the token and requests a new one shortly before expiry, controlled by the provider's clock skew (30 to 60 s recommended). Do not request a token per call, and do not cache tokens beyond `exp`.
+- **Retry after token renewal only when the Hub rejected the token.** That is a `401` with `WWW-Authenticate: Bearer error="invalid_token"`, for example a token that expired in transit. The Hub's security filter returns this before the request reaches any handler, so the operation was not executed, and one retry with a newly obtained token is safe for any operation. Retry at most once. A second `401` is a configuration fault: report it and do not loop.
+- On `403`, do not retry: the service lacks the role or mapping.
+- **Never retry a non-idempotent operation blindly.** Do not automatically retry after a timeout, a connection error, or a `5xx` response. The Hub may have executed the operation, and repeating it can duplicate work or consume attempts. Generic retry filters (for example Spring Retry or a `WebClient` `retry()` operator) must not wrap Hub calls. Per operation:
+  - Creating a Verification request carries an idempotency key, which is mandatory. Repeating it with the **same key and parameters** returns the existing request, so it may be retried. Never generate a new key for a retry.
+  - `respond` consumes an attempt and may complete the request. Do not resend it after an ambiguous failure. Read the request's state first and let the User resubmit if needed.
+  - `initiate` and `cancel` change state. After an ambiguous failure, read the request's state before deciding.
+  - Reads (`find`, `isVerified`) have no side effects and may be retried.
+- Keep the client secret in the service's secret store, never in source, images, logs or the frontend. **Service credentials must never reach Serve UI or Serve App.**
+- Set connect and read timeouts on the token endpoint call, and never log token responses or secrets.
+- `ClientCredentialsReferenceCallerTest` exercises this exact setup against real Keycloak. The token is reused while valid, renewed after expiry, and accepted by the Hub.
 
 ### Database migrations
 

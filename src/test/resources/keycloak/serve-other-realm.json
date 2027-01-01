@@ -1,0 +1,39 @@
+{
+  "realm": "serve-other",
+  "enabled": true,
+  "sslRequired": "none",
+  "roles": {
+    "client": {
+      "serve-hub": [ { "name": "verification-consumer" } ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "serve-hub",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-other-hub-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "serve-volunteering",
+      "description": "Same client ID and role as the trusted realm, but issued by a different realm (wrong issuer).",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "test-only-other-volunteering-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-serve-volunteering",
+      "enabled": true,
+      "serviceAccountClientId": "serve-volunteering",
+      "clientRoles": { "serve-hub": ["verification-consumer"] }
+    }
+  ]
+}

@@ -42,6 +42,7 @@ class VerificationSettings {
     private final Digests digests;
     private final Map<VerificationType, List<MethodSettings>> methodsByType;
     private final Map<ConsumerId, Set<VerificationType>> consumers;
+    private final Map<String, ConsumerId> consumersByService;
     private final Duration initiationLease;
 
     VerificationSettings(VerificationProperties props, ObjectProvider<VerificationMethodAdapter> adapterBeans) {
@@ -95,8 +96,13 @@ class VerificationSettings {
         }
 
         Map<ConsumerId, Set<VerificationType>> consumerTypes = new LinkedHashMap<>();
+        Map<String, ConsumerId> byService = new LinkedHashMap<>();
         for (VerificationProperties.ConsumerConfig c : props.consumers()) {
             ConsumerId id = parse(() -> new ConsumerId(c.id()), "consumer " + c.id());
+            if (c.serviceClientId() != null && !c.serviceClientId().isBlank()
+                    && byService.putIfAbsent(c.serviceClientId(), id) != null) {
+                throw fail("service client " + c.serviceClientId() + " is mapped to more than one consumer");
+            }
             Set<VerificationType> types = c.types().stream()
                     .map(code -> parse(() -> new VerificationType(code), "type " + code))
                     .collect(Collectors.toUnmodifiableSet());
@@ -130,6 +136,7 @@ class VerificationSettings {
 
         this.methodsByType = Collections.unmodifiableMap(byType);
         this.consumers = Collections.unmodifiableMap(consumerTypes);
+        this.consumersByService = Collections.unmodifiableMap(byService);
         if (digests == null) {
             log.info("Verification module is inert: no digest key, types or consumers configured");
         } else {
@@ -143,6 +150,11 @@ class VerificationSettings {
 
     Duration initiationLease() {
         return initiationLease;
+    }
+
+    /** The consumer a remote service is configured to act as, by its Keycloak client ID. */
+    Optional<ConsumerId> consumerForService(String serviceClientId) {
+        return Optional.ofNullable(consumersByService.get(serviceClientId));
     }
 
     Digests digests() {
