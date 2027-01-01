@@ -49,6 +49,7 @@ public abstract class AbstractVerificationIntegrationTest extends AbstractIntegr
         challenge.providerDown.set(false);
         challenge.delayMillis.set(0);
         challenge.fixedCode.set(null);
+        challenge.beforeIssue.set(null);
         lookup.failWith.set(null);
         lookup.unavailable.set(false);
         async.providerDown.set(false);
