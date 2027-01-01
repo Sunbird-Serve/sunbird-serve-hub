@@ -446,9 +446,19 @@ Decisions: ADR [#118](https://github.com/Sunbird-Serve/sunbird-serve-volunteerin
 
 - `client_id` (the claim Keycloak adds to client-credentials tokens) is present;
 - it equals `azp`;
-- `preferred_username` is `service-account-<client id in lower case>`.
+- `preferred_username` is `service-account-<client id in lower case>`;
+- there is no login-session claim (`sid` or `session_state`, with any value).
 
-A person's token is never a service token, even if the person was given a Hub client role.
+A person's token is never a service token, even if the person was given a Hub client role. No single claim is proof of service identity; in particular `preferred_username` alone is not. The `sid` check exists because `client_id`, `azp`-matching and `preferred_username` can all be imitated by a misconfigured user-facing client with hardcoded-claim mappers. Keycloak 26 puts `sid` in every token issued through a person's login, and a mapper can add claims but cannot remove it. The Keycloak tests cover both: real client-credentials tokens have no `sid`, and user tokens from two deliberately misconfigured clients (`serve-ui-forged-client-id`, `serve-ui-forged-everything`) are refused with `ACCESS_DENIED`.
+
+**Trusted Keycloak configuration.** The service/User distinction assumes the realm administrators keep these rules. They are part of the Hub's security boundary:
+
+- Only Keycloak's client-credentials grant puts `client_id` in a token. No protocol mapper, client scope or user-profile attribute mapper may emit `client_id`, `azp`, `preferred_username`, `sid` or `session_state`, and no mapper may target `resource_access`.
+- Users cannot edit their own username (`editUsernameAllowed=false`, the current setting), and no user is created with a `service-account-` username. That prefix is reserved for Keycloak service accounts.
+- Editable user-profile attributes are never mapped into access tokens under the claim names above. Attributes mapped today (agencyId, agencyType, email) use other claim names and do not affect this check.
+- User-facing clients with the `serve-hub` audience keep normal login sessions. Do not enable lightweight access tokens or other options that drop `sid` on them.
+- `serve-hub` client roles are assigned only to service accounts, never to users or groups.
+- Calling-service clients have only the service-accounts flow enabled.
 
 **Permissions** are client roles of the Hub's own Keycloak client (`resource_access.serve-hub.roles`). Realm roles, and roles of other clients, never grant Hub permissions.
 
@@ -458,10 +468,20 @@ A person's token is never a service token, even if the person was given a Hub cl
 
 Service-only operations call `ServiceAccess.requirePermission(authentication, permission)`. It returns the `AuthenticatedService` (issuer, client ID, subject, permissions), or returns `403` for a user or for a service without the role.
 
+**Phase 1 permission model.** One role, `verification-consumer`, covers every Verification operation (`request`, `initiate`, `respond`, `refresh`, `cancel`, `find`, `findForAssertion`, `isVerified`). This is safe because the role alone grants no data access: every operation goes through `ConsumerVerifications`, which is bound to the caller's single mapped consumer and scopes every lookup by `consumer_id`. A service can only see and act on requests its own consumer created, and only for that consumer's configured types; other consumers' requests are reported as not found. Operation-specific roles (for example read-only) can be added later as further `serve-hub` client roles, without changing consumer isolation.
+
 **Verification consumer identity.**
 
-- The Verification consumer of a remote service is derived **only** from its authenticated client ID, through `serve.hub.verification.consumers[].service-client-id`.
-- `ServiceConsumers.forAuthenticatedService(authentication)` takes nothing but the authentication, so no parameter, header or body field can name or override the consumer.
+- The **logical consumer ID** (for example `identity`, the Identity module) is independent of the **hosting service client** (for example `serve-volunteering`, which hosts Identity today). Configuration links them:
+
+  ```properties
+  serve.hub.verification.consumers[0].id=identity
+  serve.hub.verification.consumers[0].types[0]=MOBILE_OWNERSHIP
+  serve.hub.verification.consumers[0].service-client-id=serve-volunteering
+  ```
+- Verification records store the logical consumer ID (`verification_request.consumer_id`), never the client ID. If Identity moves to another service, only `service-client-id` changes. If it moves into the Hub, `service-client-id` is removed and the module uses `forConsumer(new ConsumerId("identity"))`. Either way the consumer ID and its existing verification history stay the same. The Keycloak tests show a request created through `serve-volunteering` is visible to the in-process `identity` consumer and to no other consumer.
+- The consumer of a remote service is derived **only** from its authenticated client ID. `ServiceConsumers.forAuthenticatedService(authentication)` takes nothing but the authentication, so no parameter, header or body field can name or override the consumer.
+- Each service client maps to at most one consumer (startup fails otherwise). There is no multi-consumer routing.
 - A service needs all of the following:
   - a valid service token;
   - the `verification-consumer` role;
@@ -498,7 +518,13 @@ Resulting service token (abridged):
 
 - Use Spring Security's OAuth2 client: a `ClientRegistration` with `authorization-grant-type: client_credentials` and the realm token endpoint, and an `AuthorizedClientServiceOAuth2AuthorizedClientManager` with the client-credentials provider. Attach the token with `ServletOAuth2AuthorizedClientExchangeFilterFunction` or an equivalent `RestClient` interceptor.
 - The manager caches the token and requests a new one shortly before expiry, controlled by the provider's clock skew (30 to 60 s recommended). Do not request a token per call, and do not cache tokens beyond `exp`.
-- On `401` from the Hub, discard the cached token and retry once. On `403`, do not retry: the service lacks the role or mapping.
+- **Retry after token renewal only when the Hub rejected the token.** That is a `401` with `WWW-Authenticate: Bearer error="invalid_token"`, for example a token that expired in transit. The Hub's security filter returns this before the request reaches any handler, so the operation was not executed, and one retry with a newly obtained token is safe for any operation. Retry at most once. A second `401` is a configuration fault: report it and do not loop.
+- On `403`, do not retry: the service lacks the role or mapping.
+- **Never retry a non-idempotent operation blindly.** Do not automatically retry after a timeout, a connection error, or a `5xx` response. The Hub may have executed the operation, and repeating it can duplicate work or consume attempts. Generic retry filters (for example Spring Retry or a `WebClient` `retry()` operator) must not wrap Hub calls. Per operation:
+  - Creating a Verification request carries an idempotency key, which is mandatory. Repeating it with the **same key and parameters** returns the existing request, so it may be retried. Never generate a new key for a retry.
+  - `respond` consumes an attempt and may complete the request. Do not resend it after an ambiguous failure. Read the request's state first and let the User resubmit if needed.
+  - `initiate` and `cancel` change state. After an ambiguous failure, read the request's state before deciding.
+  - Reads (`find`, `isVerified`) have no side effects and may be retried.
 - Keep the client secret in the service's secret store, never in source, images, logs or the frontend. **Service credentials must never reach Serve UI or Serve App.**
 - Set connect and read timeouts on the token endpoint call, and never log token responses or secrets.
 - `ClientCredentialsReferenceCallerTest` exercises this exact setup against real Keycloak. The token is reused while valid, renewed after expiry, and accepted by the Hub.

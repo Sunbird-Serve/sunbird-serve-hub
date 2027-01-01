@@ -113,6 +113,45 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "serve-ui-forged-client-id",
+      "name": "Misconfiguration test: a user client that emits a client_id claim equal to its azp",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        { "name": "serve-hub-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "serve-hub", "id.token.claim": "false", "access.token.claim": "true" } },
+        { "name": "forged-client-id", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "client_id", "claim.value": "serve-ui-forged-client-id", "jsonType.label": "String",
+                      "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false" } }
+      ]
+    },
+    {
+      "clientId": "serve-ui-forged-everything",
+      "name": "Misconfiguration test: a user client that emits client_id and a service-account preferred_username",
+      "description": "No 'profile' scope, so the hardcoded preferred_username is the only one (mapper order is not fixed).",
+      "defaultClientScopes": ["basic", "roles", "acr", "web-origins"],
+      "optionalClientScopes": [],
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        { "name": "serve-hub-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "serve-hub", "id.token.claim": "false", "access.token.claim": "true" } },
+        { "name": "forged-client-id", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "client_id", "claim.value": "serve-ui-forged-everything", "jsonType.label": "String",
+                      "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false" } },
+        { "name": "forged-username", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "preferred_username", "claim.value": "service-account-serve-ui-forged-everything",
+                      "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false",
+                      "userinfo.token.claim": "false" } }
+      ]
     }
   ],
   "users": [

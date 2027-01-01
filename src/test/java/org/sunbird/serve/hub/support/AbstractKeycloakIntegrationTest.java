@@ -136,7 +136,12 @@ public abstract class AbstractKeycloakIntegrationTest {
 
     /** A signed-in person's token (password grant on a test-only public client). */
     protected static String userToken() {
-        return token("serve-test", Map.of("grant_type", "password", "client_id", "serve-ui-test",
+        return userToken("serve-ui-test");
+    }
+
+    /** The test user's token issued through the given public client. */
+    protected static String userToken(String clientId) {
+        return token("serve-test", Map.of("grant_type", "password", "client_id", clientId,
                 "username", "test.user", "password", "test-only-user-password"));
     }
 

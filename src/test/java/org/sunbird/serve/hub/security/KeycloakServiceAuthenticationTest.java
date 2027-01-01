@@ -9,6 +9,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.sunbird.serve.hub.support.AbstractKeycloakIntegrationTest;
+import org.sunbird.serve.hub.verification.api.ConsumerId;
+import org.sunbird.serve.hub.verification.api.SubjectRef;
+import org.sunbird.serve.hub.verification.api.VerificationCapability;
+import org.sunbird.serve.hub.verification.api.VerificationId;
+import org.sunbird.serve.hub.verification.api.VerificationRequest;
+import org.sunbird.serve.hub.verification.api.VerificationType;
+import org.sunbird.serve.hub.verification.api.VerificationView;
 
 /**
  * Service-to-service authentication against a real Keycloak. The service-only operation under test
@@ -21,6 +28,9 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    VerificationCapability verification;
 
     private static String volunteering() {
         return serviceToken("serve-volunteering", VOLUNTEERING);
@@ -35,6 +45,8 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
         assertThat(c.get("azp").asText()).isEqualTo("serve-volunteering");
         assertThat(c.get("client_id").asText()).isEqualTo("serve-volunteering");
         assertThat(c.get("preferred_username").asText()).isEqualTo("service-account-serve-volunteering");
+        assertThat(c.has("sid")).as("no login session").isFalse();
+        assertThat(c.has("session_state")).isFalse();
         assertThat(c.get("iss").asText()).isEqualTo(issuer("serve-test"));
         assertThat(c.get("aud").toString()).as("audience resolved from the Hub client role").contains(HUB_CLIENT);
         assertThat(c.at("/resource_access/serve-hub/roles").toString()).contains("verification-consumer");
@@ -44,6 +56,7 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
     void keycloakUserTokenHasNoServiceAccountClaims() {
         JsonNode c = claims(userToken());
         assertThat(c.has("client_id")).isFalse();
+        assertThat(c.has("sid")).as("a person's login session").isTrue();
         assertThat(c.get("azp").asText()).isEqualTo("serve-ui-test");
         assertThat(c.get("preferred_username").asText()).isEqualTo("test.user");
         assertThat(c.at("/resource_access/serve-hub/roles").toString())
@@ -58,6 +71,7 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
         assertThat(c.get("typ").asText()).isEqualTo("Bearer");
         assertThat(c.get("client_id").asText()).isEqualTo("serve-volunteering");
         assertThat(c.get("preferred_username").asText()).isEqualTo("service-account-serve-volunteering");
+        assertThat(c.has("sid")).isFalse();
         assertThat(c.get("aud").toString()).contains(HUB_CLIENT);
         assertThat(c.at("/resource_access/serve-hub/roles").toString()).contains("verification-consumer");
         assertThat(c.get("exp").asLong() - c.get("iat").asLong()).isEqualTo(300);
@@ -69,7 +83,7 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
     void validServiceTokenWithThePermissionIsAccepted() {
         Reply reply = get(CONSUMER, volunteering());
         assertThat(reply.status()).isEqualTo(200);
-        assertThat(reply.json().get("consumer").asText()).isEqualTo("alpha");
+        assertThat(reply.json().get("consumer").asText()).isEqualTo("identity");
     }
 
     @Test
@@ -80,7 +94,32 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
         assertThat(reply.status()).isEqualTo(200);
         assertThat(reply.json().get("status").asText()).isEqualTo("IN_PROGRESS");
         assertThat(jdbc.queryForObject("SELECT consumer_id FROM verification.verification_request WHERE id = ?::uuid",
-                String.class, reply.json().get("id").asText())).isEqualTo("alpha");
+                String.class, reply.json().get("id").asText())).isEqualTo("identity");
+    }
+
+    @Test
+    void logicalConsumerIsIndependentOfTheHostingServiceAndIsolatedFromOtherConsumers() {
+        // serve-volunteering authenticates; "identity" is the logical consumer it is mapped to.
+        String body = "{\"subjectId\":\"reg-" + UUID.randomUUID() + "\",\"value\":\"+919800000903\","
+                + "\"idempotencyKey\":\"k-" + UUID.randomUUID() + "\"}";
+        String viaService = call("POST", "/test-only/service/verifications", volunteering(), body, Map.of())
+                .json().get("id").asText();
+        VerificationId serviceRequest = VerificationId.parse(viaService);
+
+        // Relocation: the same logical consumer used in-process (no service client) sees its history.
+        assertThat(verification.forConsumer(new ConsumerId("identity")).find(serviceRequest)).isPresent();
+        // Other consumers cannot see it.
+        assertThat(verification.forConsumer(new ConsumerId("alpha")).find(serviceRequest)).isEmpty();
+        assertThat(verification.forConsumer(new ConsumerId("beta")).find(serviceRequest)).isEmpty();
+
+        // And the service cannot see another consumer's request.
+        VerificationView alphaRequest = verification.forConsumer(new ConsumerId("alpha")).request(
+                new VerificationRequest(new SubjectRef("registration", "reg-" + UUID.randomUUID()),
+                        new VerificationType("MOBILE_OWNERSHIP"), "+919800000904", "k-" + UUID.randomUUID()));
+        assertThat(get("/test-only/service/verifications/" + viaService, volunteering()).status()).isEqualTo(200);
+        Reply other = get("/test-only/service/verifications/" + alphaRequest.id(), volunteering());
+        assertThat(other.status()).isEqualTo(404);
+        assertThat(other.json().get("code").asText()).isEqualTo("NOT_FOUND");
     }
 
     // ---- rejected: authentication (401) ----------------------------------------------------
@@ -151,6 +190,25 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
     }
 
     @Test
+    void userTokensFromMisconfiguredClientsThatForgeServiceClaimsAreForbidden() {
+        // serve-ui-forged-client-id adds client_id = azp; serve-ui-forged-everything also sets
+        // preferred_username to a service-account name. Both use hardcoded-claim mappers.
+        for (String client : new String[] {"serve-ui-forged-client-id", "serve-ui-forged-everything"}) {
+            String token = userToken(client);
+            JsonNode c = claims(token);
+            assertThat(c.get("client_id").asText()).isEqualTo(client);
+            assertThat(c.get("azp").asText()).isEqualTo(client);
+            assertThat(c.has("sid")).as("Keycloak always adds the login session").isTrue();
+            Reply reply = get(CONSUMER, token);
+            assertThat(reply.status()).as(client).isEqualTo(403);
+            assertThat(reply.json().get("code").asText()).as("rejected as a User, not as an unmapped service")
+                    .isEqualTo("ACCESS_DENIED");
+        }
+        assertThat(claims(userToken("serve-ui-forged-everything")).get("preferred_username").asText())
+                .isEqualTo("service-account-serve-ui-forged-everything");
+    }
+
+    @Test
     void userTokenCannotPerformAServiceOnlyOperationEvenWithTheRole() {
         Reply reply = get(CONSUMER, userToken());
         assertThat(reply.status()).isEqualTo(403);
@@ -167,20 +225,20 @@ class KeycloakServiceAuthenticationTest extends AbstractKeycloakIntegrationTest 
         Reply reply = call("GET", CONSUMER + "?consumer=beta", volunteering(), null,
                 Map.of("X-Verification-Consumer", "beta"));
         assertThat(reply.status()).isEqualTo(200);
-        assertThat(reply.json().get("consumer").asText()).isEqualTo("alpha");
+        assertThat(reply.json().get("consumer").asText()).isEqualTo("identity");
 
         String body = "{\"subjectId\":\"reg-" + UUID.randomUUID() + "\",\"value\":\"+919800000902\","
                 + "\"idempotencyKey\":\"k-" + UUID.randomUUID() + "\",\"consumer\":\"beta\"}";
         Reply created = call("POST", "/test-only/service/verifications", volunteering(), body,
                 Map.of("X-Verification-Consumer", "beta"));
         assertThat(jdbc.queryForObject("SELECT consumer_id FROM verification.verification_request WHERE id = ?::uuid",
-                String.class, created.json().get("id").asText())).isEqualTo("alpha");
+                String.class, created.json().get("id").asText())).isEqualTo("identity");
     }
 
     @Test
     void unauthorisedServiceCannotBorrowAConsumerIdentity() {
-        Reply reply = call("GET", CONSUMER + "?consumer=alpha", serviceToken("serve-fulfill", "test-only-fulfill-secret"),
-                null, Map.of("X-Verification-Consumer", "alpha"));
+        Reply reply = call("GET", CONSUMER + "?consumer=identity", serviceToken("serve-fulfill", "test-only-fulfill-secret"),
+                null, Map.of("X-Verification-Consumer", "identity"));
         assertThat(reply.status()).isEqualTo(403);
     }
 

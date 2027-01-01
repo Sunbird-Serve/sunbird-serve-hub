@@ -69,6 +69,6 @@ class ClientCredentialsReferenceCallerTest extends AbstractKeycloakIntegrationTe
         var manager = manager("serve-volunteering", "test-only-volunteering-secret", Duration.ofSeconds(60));
         Reply reply = get("/test-only/service/consumer", token(manager).getTokenValue());
         assertThat(reply.status()).isEqualTo(200);
-        assertThat(reply.json().get("consumer").asText()).isEqualTo("alpha");
+        assertThat(reply.json().get("consumer").asText()).isEqualTo("identity");
     }
 }

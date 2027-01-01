@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.sunbird.serve.hub.verification.api.SubjectRef;
 import org.sunbird.serve.hub.verification.api.VerificationException;
+import org.sunbird.serve.hub.verification.api.VerificationId;
 import org.sunbird.serve.hub.verification.api.VerificationRequest;
 import org.sunbird.serve.hub.verification.api.VerificationType;
 import org.sunbird.serve.hub.verification.api.VerificationView;
@@ -50,6 +52,13 @@ class ServiceCallerTestController {
                 new SubjectRef("registration", body.subjectId()), new VerificationType("MOBILE_OWNERSHIP"),
                 body.value(), body.idempotencyKey()));
         return Map.of("id", view.id().toString(), "status", view.status().name());
+    }
+
+    @GetMapping("/verifications/{id}")
+    ResponseEntity<Map<String, String>> read(Authentication authentication, @PathVariable("id") String id) {
+        return consumers.forAuthenticatedService(authentication).find(VerificationId.parse(id))
+                .map(v -> ResponseEntity.ok(Map.of("id", v.id().toString(), "status", v.status().name())))
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("code", "NOT_FOUND")));
     }
 
     @ExceptionHandler(VerificationException.class)

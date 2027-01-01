@@ -2,6 +2,7 @@ package org.sunbird.serve.hub.security;
 
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -17,11 +18,19 @@ import org.springframework.stereotype.Component;
  *   <li>the service-account claim ({@code client_id} by default) is present;</li>
  *   <li>it equals {@code azp}, the client the token was issued to;</li>
  *   <li>{@code preferred_username} is Keycloak's service-account username for that client,
- *       {@code service-account-<client id in lower case>}.</li>
+ *       {@code service-account-<client id in lower case>};</li>
+ *   <li>there is no login-session claim ({@code sid} or {@code session_state}). Keycloak 26 puts
+ *       {@code sid} in every token issued through a person's login and none in client-credentials
+ *       tokens. A protocol mapper can add claims but cannot remove this one.</li>
  * </ul>
  * Tokens issued to people through any client fail these checks, even if a person was given a Hub
- * client role. The token has already passed signature, issuer, expiry, audience, {@code typ} and
- * subject validation.
+ * client role, and even if a misconfigured client adds {@code client_id} and a service-account
+ * {@code preferred_username} with hardcoded-claim mappers. No single claim, and in particular not
+ * {@code preferred_username}, is treated as proof of service identity. The token has already passed
+ * signature, issuer, expiry, audience, {@code typ} and subject validation.
+ *
+ * <p>This relies on the Keycloak configuration assumptions in the README ("Trusted Keycloak
+ * configuration").
  *
  * <p>Permissions are the roles in {@code resource_access.<Hub client>.roles}. Realm roles and
  * roles of other clients never grant Hub permissions.
@@ -44,11 +53,17 @@ public class ServiceIdentities {
         String authorizedParty = jwt.getClaimAsString("azp");
         String username = jwt.getClaimAsString("preferred_username");
         if (clientId == null || clientId.isBlank() || !clientId.equals(authorizedParty)
-                || !(SERVICE_ACCOUNT_PREFIX + clientId.toLowerCase(java.util.Locale.ROOT)).equals(username)) {
+                || !(SERVICE_ACCOUNT_PREFIX + clientId.toLowerCase(Locale.ROOT)).equals(username)
+                || hasUserSession(jwt)) {
             return Optional.empty();
         }
         return Optional.of(new AuthenticatedService(jwt.getClaimAsString("iss"), clientId, jwt.getSubject(),
                 clientRoles(jwt)));
+    }
+
+    /** Any value, even an empty one, marks a token issued inside a person's login session. */
+    private static boolean hasUserSession(Jwt jwt) {
+        return jwt.hasClaim("sid") || jwt.hasClaim("session_state");
     }
 
     private Set<String> clientRoles(Jwt jwt) {

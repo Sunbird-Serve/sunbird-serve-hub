@@ -64,6 +64,29 @@ class ServiceIdentitiesTest {
     }
 
     @Test
+    void aUserTokenWithEveryServiceClaimForgedByMappersIsStillNotAService() {
+        // A misconfigured user client whose hardcoded-claim mappers emit client_id = azp and a
+        // service-account preferred_username. The login session claim cannot be removed by a mapper.
+        Jwt forged = base().claim("azp", "serve-ui").claim("client_id", "serve-ui")
+                .claim("preferred_username", "service-account-serve-ui").claim("sid", "a-session")
+                .claim("resource_access", Map.of("serve-hub", Map.of("roles", List.of("verification-consumer")))).build();
+        assertThat(identities.resolve(forged)).isEmpty();
+        for (String sessionClaim : List.of("sid", "session_state")) {
+            for (String value : List.of("a-session", "")) {
+                Jwt jwt = base().claim("azp", "svc").claim("client_id", "svc")
+                        .claim("preferred_username", "service-account-svc").claim(sessionClaim, value).build();
+                assertThat(identities.resolve(jwt)).as(sessionClaim + "=" + value).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void preferredUsernameAloneIsNeverEnough() {
+        assertThat(identities.resolve(base().claim("azp", "serve-volunteering")
+                .claim("preferred_username", "service-account-serve-volunteering").build())).isEmpty();
+    }
+
+    @Test
     void onlyHubClientRolesArePermissions() {
         Jwt jwt = base().claim("azp", "svc").claim("client_id", "svc").claim("preferred_username", "service-account-svc")
                 .claim("realm_access", Map.of("roles", List.of("verification-consumer", "sAdmin")))
